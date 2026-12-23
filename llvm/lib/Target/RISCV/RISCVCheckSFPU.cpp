@@ -252,9 +252,31 @@ bool SFPUChecker::run() {
   return Changed;
 }
 
+/// Remove the SFPU intrinsics in a function for a CPU that doesn't have them,
+/// and report the first one.
+static bool rejectSFPU(Function &F) {
+  bool Changed = false;
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    const auto *II = dyn_cast<IntrinsicInst>(&I);
+    if (!II || !Intrinsic::getBaseName(II->getIntrinsicID())
+                    .starts_with("llvm.riscv.tt.sfp."))
+      continue;
+    if (!Changed)
+      F.getContext().diagnose(DiagnosticInfoUnsupported(
+          F,
+          "the SFPU functions (llvm.riscv.tt.sfp.*) need a CPU with an SFPU, "
+          "like tt-bh-tensix",
+          I.getDebugLoc()));
+    I.replaceAllUsesWith(PoisonValue::get(I.getType()));
+    I.eraseFromParent();
+    Changed = true;
+  }
+  return Changed;
+}
+
 static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
   if (!TM.getSubtarget<RISCVSubtarget>(F).hasVendorXTTTensixBH())
-    return false;
+    return rejectSFPU(F);
   bool IsOptimized =
       TM.getOptLevel() != CodeGenOptLevel::None && !F.hasOptNone();
   return SFPUChecker(F, IsOptimized).run();
