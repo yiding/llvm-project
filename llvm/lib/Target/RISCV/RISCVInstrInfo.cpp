@@ -4196,6 +4196,16 @@ outliner::InstrType RISCVInstrInfo::getOutliningTypeImpl(
   if (isLPAD(MI))
     return outliner::InstrType::Illegal;
 
+  // What is pushed to Tensix's coprocessor has to stay in one function.
+  // RISCVSFPUHazards has to see what comes before an instruction, and whether a
+  // ttreplay records it.
+  const unsigned Opcode = MI.getOpcode();
+  if (STI.hasVendorXTTTensix() &&
+      (MI.isInlineAsm() || Opcode == RISCV::TT_TTINSN ||
+       (MI.mayStore() && MI.hasOrderedMemoryRef()) ||
+       RISCVSFPU::getBaseInstr(Opcode) || RISCVSFPU::isBaseInstr(Opcode)))
+    return outliner::InstrType::Illegal;
+
   return outliner::InstrType::Legal;
 }
 
