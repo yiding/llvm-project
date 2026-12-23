@@ -28,3 +28,37 @@ define void @scheduled() nounwind {
   call void @llvm.riscv.tt.sfp.store(<32 x float> %b, i32 4, i32 7, i32 0)
   ret void
 }
+
+; Nothing moves past a word that is written by hand, although the registers
+; allow it. It could write L12 or change the lane flags.
+define void @word() nounwind {
+; CHECK-LABEL: word:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 0, 7
+; CHECK-NEXT:    sfpmul L0, L0, L0, 0
+; CHECK-NEXT:    sfpload L1, 0, 2, 7
+; CHECK-NEXT:    sfpiadd L0, L1, 0, 6
+; CHECK-NEXT:    .ttinsn 1157627905
+; CHECK-NEXT:    sfpadd L2, L1, L12, 0
+; CHECK-NEXT:    .ttinsn 1157627905
+; CHECK-NEXT:    sfpadd L1, L1, L1, 0
+; CHECK-NEXT:    sfpstore L0, 0, 0, 7
+; CHECK-NEXT:    sfpstore L2, 0, 2, 7
+; CHECK-NEXT:    sfpstore L1, 0, 4, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.load(i32 0, i32 7, i32 0)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.load(i32 2, i32 7, i32 0)
+  %c = call <32 x float> @llvm.riscv.tt.sfp.mul(<32 x float> %a, <32 x float> %a, i32 0)
+  %i = bitcast <32 x float> %c to <32 x i32>
+  %j = bitcast <32 x float> %b to <32 x i32>
+  %d = call <32 x i32> @llvm.riscv.tt.sfp.iadd(<32 x i32> %j, <32 x i32> %i, i32 6)
+  call void @llvm.riscv.tt.push(i32 1157627905)
+  %k = call <32 x float> @llvm.riscv.tt.sfp.readlreg(i32 12)
+  %e = call <32 x float> @llvm.riscv.tt.sfp.add(<32 x float> %b, <32 x float> %k, i32 0)
+  call void @llvm.riscv.tt.push(i32 1157627905)
+  %f = call <32 x float> @llvm.riscv.tt.sfp.add(<32 x float> %b, <32 x float> %b, i32 0)
+  call void @llvm.riscv.tt.sfp.store(<32 x i32> %d, i32 0, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.store(<32 x float> %e, i32 2, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.store(<32 x float> %f, i32 4, i32 7, i32 0)
+  ret void
+}

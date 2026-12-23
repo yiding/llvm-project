@@ -112,6 +112,10 @@ void diagnoseSpill(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
 /// values live at the same time than there are registers.
 std::unique_ptr<ScheduleDAGMutation> createOrderDAGMutation();
 
+/// Prevent the scheduler after register allocation from moving SFPU
+/// instructions past others that we don't know, like llvm.riscv.tt.push.
+std::unique_ptr<ScheduleDAGMutation> createBarrierDAGMutation();
+
 } // namespace RISCVSFPU
 } // namespace llvm
 

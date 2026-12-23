@@ -473,6 +473,15 @@ class SFPUOrderMutation : public ScheduleDAGMutation {
 public:
   void apply(ScheduleDAGInstrs *DAG) override;
 };
+
+/// After register allocation SFPU instructions can move, but not past one that
+/// we don't know. It could write L11 to L14, the lane flags or the
+/// configuration, and nothing else tells the scheduler which instructions
+/// depend on those.
+class SFPUBarrierMutation : public ScheduleDAGMutation {
+public:
+  void apply(ScheduleDAGInstrs *DAG) override;
+};
 } // namespace
 
 /// Whether MI becomes an SFPU instruction or has SFPU registers.
@@ -496,8 +505,30 @@ void SFPUOrderMutation::apply(ScheduleDAGInstrs *DAG) {
   }
 }
 
+void SFPUBarrierMutation::apply(ScheduleDAGInstrs *DAG) {
+  SUnit *Barrier = nullptr;
+  SmallVector<SUnit *> SinceBarrier;
+  for (SUnit &SU : DAG->SUnits) {
+    const MachineInstr &MI = *SU.getInstr();
+    if (canBeSFPUInstr(MI)) {
+      for (SUnit *Before : SinceBarrier)
+        DAG->addEdge(&SU, SDep(Before, SDep::Artificial));
+      SinceBarrier.clear();
+      Barrier = &SU;
+    } else if (usesSFPU(MI, DAG->MRI)) {
+      if (Barrier)
+        DAG->addEdge(&SU, SDep(Barrier, SDep::Artificial));
+      SinceBarrier.push_back(&SU);
+    }
+  }
+}
+
 std::unique_ptr<ScheduleDAGMutation> RISCVSFPU::createOrderDAGMutation() {
   return std::make_unique<SFPUOrderMutation>();
+}
+
+std::unique_ptr<ScheduleDAGMutation> RISCVSFPU::createBarrierDAGMutation() {
+  return std::make_unique<SFPUBarrierMutation>();
 }
 
 namespace {
