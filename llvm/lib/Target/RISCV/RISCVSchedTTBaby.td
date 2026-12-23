@@ -113,6 +113,15 @@ def : WriteRes<WriteNop, [ALU]>;
 
 def : InstRW<[WriteIALU], (instrs COPY)>;
 
+// To the core, an SFPU instruction is a store. But the coprocessor needs two
+// cycles for those that use its multiplier, and an instruction that reads the
+// result has to wait for it or, if the hardware can't do that, for an sfpnop.
+def LateSFPU : SchedWriteRes<[ALU, Mem]> {
+  let Latency = 2;
+}
+def : InstRW<[!cast<SchedWriteRes>(NAME # "LateSFPU")],
+             (instregex "^PseudoSFP(MAD|MUL|ADD|MULI|ADDI|LUT|LUTFP32|MUL24)(_RT)?$")>;
+
 //===----------------------------------------------------------------------===//
 // Bypasses (none)
 foreach Read = [ReadJmp, ReadJalr, ReadCSR, ReadStoreData, ReadMemBase,
