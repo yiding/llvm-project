@@ -571,6 +571,10 @@ bool LLParser::validateEndOfModule(bool UpgradeDebugInfo) {
   for (Function &F : llvm::make_early_inc_range(*M))
     UpgradeCallsToIntrinsic(&F);
 
+  // UpgradeDebugInfo verifies the module, which rejects alias scope domains
+  // that have not been upgraded.
+  UpgradeInstructionMetadata(*M);
+
   if (UpgradeDebugInfo)
     llvm::UpgradeDebugInfo(*M);
 
@@ -578,7 +582,6 @@ bool LLParser::validateEndOfModule(bool UpgradeDebugInfo) {
   UpgradeCFIFunctionsMetadata(*M);
   UpgradeNVVMAnnotations(*M);
   UpgradeSectionAttributes(*M);
-  UpgradeInstructionMetadata(*M);
   copyModuleAttrToFunctions(*M);
 
   if (!Slots)
