@@ -27,11 +27,12 @@ def TT_GREVI : RVInstIShift<0b01101, 0b101, OPC_OP_IMM, (outs GPR:$rd),
                             "$rd, $rs1, $shamt">,
                Sched<[WriteBREV8, ReadBREV8]>;
 
-let Predicates = [HasVendorXTTZbkb, IsRV32] in {
+// Without UseGrevi, RISCVTargetLowering expands these.
+let Predicates = [HasVendorXTTZbkb, IsRV32, UseGrevi] in {
 def : Pat<(i32 (int_riscv_tt_grevi (i32 GPR:$rs1), tt_tuimm5:$shamt)),
           (TT_GREVI GPR:$rs1, tt_tuimm5:$shamt)>;
 def : Pat<(i32 (bitreverse (i32 GPR:$rs1))), (TT_GREVI GPR:$rs1, 31)>;
-} // Predicates = [HasVendorXTTZbkb, IsRV32]
+} // Predicates = [HasVendorXTTZbkb, IsRV32, UseGrevi]
 
 //===----------------------------------------------------------------------===//
 // XTTTensix<arch>: instructions pushed to the Tensix coprocessor.

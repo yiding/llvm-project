@@ -671,7 +671,7 @@ The current vendor extensions supported are:
 
 `XTTZbkb`
 
-: LLVM implements the [additional bit manipulation instructions](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md#bit-manipulation) of the RISC-V cores in Tenstorrent Blackhole: `pack` and `brev8` from `Zbkb`, and `grevi` from version 0.94 of the draft bit manipulation extension.
+: LLVM implements the [additional bit manipulation instructions](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md#bit-manipulation) of the RISC-V cores in Tenstorrent Blackhole: `pack` and `brev8` from `Zbkb`, and `grevi` from version 0.94 of the draft bit manipulation extension. With `+avoid-grevi`, code generation only uses the forms of `grevi` that are also `brev8` and `rev8`, for simulators which do not implement the others.
 
 `XAndesPerf`
 

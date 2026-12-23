@@ -215,9 +215,9 @@ public:
     return HasStdExtZbb || HasStdExtZbkb || HasVendorXTHeadBb;
   }
   bool hasREVLike() const {
-    return HasStdExtP ||
-           ((HasVendorXCVbitmanip || HasVendorXqcibm || HasVendorXTTZbkb) &&
-            !IsRV64);
+    return HasStdExtP || ((HasVendorXCVbitmanip || HasVendorXqcibm ||
+                           (HasVendorXTTZbkb && !AvoidGrevi)) &&
+                          !IsRV64);
   }
   bool hasBREV8() const { return HasStdExtZbkb || HasVendorXTTZbkb; }
 

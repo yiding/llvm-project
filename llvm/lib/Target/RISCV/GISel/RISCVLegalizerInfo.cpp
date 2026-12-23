@@ -236,7 +236,8 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
       .lower();
 
   getActionDefinitionsBuilder(G_BITREVERSE)
-      .legalFor(ST.hasVendorXTTZbkb() && !ST.is64Bit(), {sXLen})
+      .legalFor(ST.hasVendorXTTZbkb() && !ST.avoidGrevi() && !ST.is64Bit(),
+                {sXLen})
       .customFor(ST.hasBREV8(), {s8})
       .lowerIf(scalarNarrowerThan(0, 8))
       .widenScalarToNextPow2(0)

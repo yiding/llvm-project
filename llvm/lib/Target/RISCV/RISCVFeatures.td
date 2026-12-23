@@ -1951,6 +1951,12 @@ def HasVendorXTTZbkb
       AssemblerPredicate<(all_of FeatureVendorXTTZbkb),
                          "'XTTZbkb' (Tenstorrent Subset of Zbkb and grevi)">;
 
+def FeatureAvoidGrevi
+    : SubtargetFeature<"avoid-grevi", "AvoidGrevi", "true",
+                       "Only use grevi for brev8 and rev8, as Tenstorrent's "
+                       "simulator does not implement the rest">;
+def UseGrevi : Predicate<"!Subtarget->avoidGrevi()">;
+
 def HasStdExtZbkbOrXTTZbkb
     : Predicate<"Subtarget->hasBREV8()">,
       AssemblerPredicate<(any_of FeatureStdExtZbkb, FeatureVendorXTTZbkb),

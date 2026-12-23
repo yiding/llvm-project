@@ -493,6 +493,8 @@ Makes programs 10x faster by doing Special New Thing.
   calls of the intrinsic with that name. This is for languages whose compiler has
   its own LLVM, which does not know the intrinsic. See "Calling Intrinsics as
   External Functions" in the RISC-V target guide.
+* Added the `avoid-grevi` feature, which makes code for `XTTZbkb` run on
+  Tenstorrent's simulator, where only some forms of `grevi` exist.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

@@ -368,8 +368,8 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
   } else {
     // Zbkb can use rev8+brev8 to implement bitreverse.
     setOperationAction(ISD::BITREVERSE, XLenVT,
-                       Subtarget.hasStdExtZbkb() ? Custom : Expand);
-    if (Subtarget.hasStdExtZbkb())
+                       Subtarget.hasBREV8() ? Custom : Expand);
+    if (Subtarget.hasBREV8())
       setOperationAction(ISD::BITREVERSE, MVT::i8, Custom);
   }
 
@@ -8832,7 +8832,7 @@ SDValue RISCVTargetLowering::LowerOperation(SDValue Op,
       return lowerToScalableOp(Op, DAG);
     }
     SDLoc DL(Op);
-    assert(Subtarget.hasStdExtZbkb() && "Unexpected custom legalization");
+    assert(Subtarget.hasBREV8() && "Unexpected custom legalization");
     assert(Op.getOpcode() == ISD::BITREVERSE && "Unexpected opcode");
     // Expand bitreverse to a bswap(rev8) followed by brev8.
     SDValue BSwap = DAG.getNode(ISD::BSWAP, DL, VT, Op.getOperand(0));
@@ -13414,6 +13414,38 @@ getRVPWordMulPartsAccOpcodeAndLanes(unsigned IntNo) {
 static SDValue widenPackedVectorWithZeros(SelectionDAG &DAG, const SDLoc &DL,
                                           SDValue V, MVT WideVT);
 
+/// Expand llvm.riscv.tt.grevi without using grevi other than as brev8 and rev8.
+static SDValue expandGrevi(SDValue X, unsigned Control, const SDLoc &DL,
+                           SelectionDAG &DAG) {
+  // Reverse the bytes, or swap the halves, or do both to swap the bytes in each
+  // half.
+  if (Control & 8)
+    X = DAG.getNode(ISD::BSWAP, DL, MVT::i32, X);
+  if (!(Control & 8) != !(Control & 16))
+    X = DAG.getNode(ISD::ROTR, DL, MVT::i32, X,
+                    DAG.getConstant(16, DL, MVT::i32));
+
+  // Within bytes, there are three swaps which can be done in any order. brev8
+  // does all of them, which also undoes the one that is not wanted.
+  unsigned Swaps = Control & 7;
+  if (popcount(Swaps) >= 2) {
+    X = DAG.getNode(RISCVISD::BREV8, DL, MVT::i32, X);
+    Swaps ^= 7;
+  }
+  if (!Swaps)
+    return X;
+  uint32_t Mask = Swaps == 1   ? 0x55555555
+                  : Swaps == 2 ? 0x33333333
+                               : 0x0F0F0F0F;
+  SDValue MaskV = DAG.getConstant(Mask, DL, MVT::i32);
+  SDValue Amount = DAG.getConstant(Swaps, DL, MVT::i32);
+  SDValue Lo = DAG.getNode(ISD::AND, DL, MVT::i32, X, MaskV);
+  SDValue Hi = DAG.getNode(ISD::SRL, DL, MVT::i32, X, Amount);
+  return DAG.getNode(ISD::OR, DL, MVT::i32,
+                     DAG.getNode(ISD::SHL, DL, MVT::i32, Lo, Amount),
+                     DAG.getNode(ISD::AND, DL, MVT::i32, Hi, MaskV));
+}
+
 SDValue RISCVTargetLowering::LowerINTRINSIC_WO_CHAIN(SDValue Op,
                                                      SelectionDAG &DAG) const {
   unsigned IntNo = Op.getConstantOperandVal(0);
@@ -13442,6 +13474,11 @@ SDValue RISCVTargetLowering::LowerINTRINSIC_WO_CHAIN(SDValue Op,
     EVT PtrVT = getPointerTy(DAG.getDataLayout());
     return DAG.getRegister(RISCV::X4, PtrVT);
   }
+  case Intrinsic::riscv_tt_grevi:
+    if (!Subtarget.avoidGrevi() || !Subtarget.hasBREV8() ||
+        Subtarget.is64Bit() || !isUInt<5>(Op.getConstantOperandVal(2)))
+      break;
+    return expandGrevi(Op.getOperand(1), Op.getConstantOperandVal(2), DL, DAG);
   case Intrinsic::riscv_pmul_00:
   case Intrinsic::riscv_pmul_01:
   case Intrinsic::riscv_pmul_11:
