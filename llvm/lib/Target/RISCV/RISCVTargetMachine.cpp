@@ -14,6 +14,7 @@
 #include "RISCV.h"
 #include "RISCVMachineFunctionInfo.h"
 #include "RISCVMachineScheduler.h"
+#include "RISCVSFPU.h"
 #include "RISCVTargetObjectFile.h"
 #include "RISCVTargetTransformInfo.h"
 #include "TargetInfo/RISCVTargetInfo.h"
@@ -72,6 +73,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVVLOptimizerLegacyPass(*PR);
   initializeRISCVVMV0EliminationLegacyPass(*PR);
   initializeRISCVInsertVSETVLILegacyPass(*PR);
+  initializeRISCVSFPUConstantsLegacyPass(*PR);
   initializeRISCVInsertReadWriteCSRLegacyPass(*PR);
   initializeRISCVInsertWriteVXRMLegacyPass(*PR);
   initializeRISCVLandingPadSetupLegacyPass(*PR);
@@ -227,7 +229,17 @@ bool RISCVTargetMachine::isNoopAddrSpaceCast(const DataLayout &DL,
 ScheduleDAGInstrs *
 RISCVTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
   const RISCVSubtarget &ST = C->MF->getSubtarget<RISCVSubtarget>();
-  ScheduleDAGMILive *DAG = createSchedLive<RISCVPreRAMachineSchedStrategy>(C);
+  ScheduleDAGMILive *DAG;
+  if (ST.hasVendorXTTTensixBH()) {
+    // Like createSchedLive, but the order of SFPU instructions is more
+    // important than what the other mutation wants.
+    DAG = new ScheduleDAGMILive(
+        C, std::make_unique<RISCVPreRAMachineSchedStrategy>(C));
+    DAG->addMutation(RISCVSFPU::createOrderDAGMutation());
+    DAG->addMutation(createCopyConstrainDAGMutation(DAG->TII));
+  } else {
+    DAG = createSchedLive<RISCVPreRAMachineSchedStrategy>(C);
+  }
 
   // Add MacroFusion mutation first with a higher priority than later clustering
   const auto &MacroFusions = ST.getMacroFusions();
@@ -277,11 +289,13 @@ public:
       : RegisterRegAllocBase(N, D, C) {}
 };
 
+// Allocate SFPU registers at the same time, as they aren't spilled to the stack
+// and thus don't need GPRs either.
 static bool onlyAllocateRVVReg(const TargetRegisterInfo &TRI,
                                const MachineRegisterInfo &MRI,
                                const Register Reg) {
   const TargetRegisterClass *RC = MRI.getRegClass(Reg);
-  return RISCVRegisterInfo::isRVVRegClass(RC);
+  return RISCVRegisterInfo::isRVVRegClass(RC) || RISCVSFPU::isSFPURegClass(RC);
 }
 
 static FunctionPass *useDefaultRegisterAllocator() { return nullptr; }
@@ -585,6 +599,7 @@ void RISCVPassConfig::addPreRegAlloc() {
   if (TM->getOptLevel() != CodeGenOptLevel::None) {
     addPass(createRISCVMergeBaseOffsetLegacyPass());
     addPass(createRISCVPreAllocZilsdOptLegacyPass());
+    addPass(createRISCVSFPUConstantsLegacyPass());
   }
 
   addPass(createRISCVInsertReadWriteCSRLegacyPass());

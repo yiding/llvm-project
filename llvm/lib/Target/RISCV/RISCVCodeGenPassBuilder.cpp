@@ -217,6 +217,7 @@ void RISCVCodeGenPassBuilder::addPreRegAlloc(PassManagerWrapper &PMW) {
     addMachineFunctionPass(RISCVMergeBaseOffsetPass(), PMW);
     // Add Zilsd pre-allocation load/store optimization
     addMachineFunctionPass(RISCVPreAllocZilsdOptPass(), PMW);
+    addMachineFunctionPass(RISCVSFPUConstantsPass(), PMW);
   }
 
   addMachineFunctionPass(RISCVInsertReadWriteCSRPass(), PMW);

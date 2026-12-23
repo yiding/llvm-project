@@ -548,6 +548,17 @@ private:
   SDValue LowerINTRINSIC_WO_CHAIN(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerINTRINSIC_W_CHAIN(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerINTRINSIC_VOID(SDValue Op, SelectionDAG &DAG) const;
+
+  // Tensix SFPU, in RISCVSFPUISel.cpp.
+  void addSFPUOperationActions();
+  SDValue lowerSFPUIntrinsic(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerSFPUOperation(SDValue Op, SelectionDAG &DAG) const;
+  bool diagnoseSFPUCallValues(ArrayRef<ISD::InputArg> Ins,
+                              ArrayRef<ISD::OutputArg> Outs, const SDLoc &DL,
+                              SelectionDAG &DAG) const;
+  bool canMergeStoresTo(unsigned AddressSpace, EVT MemVT,
+                        const MachineFunction &MF) const override;
+  SDValue performSFPUCombine(SDNode *N, SelectionDAG &DAG) const;
   SDValue lowerVPREDUCE(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerVECREDUCE(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerVectorMaskVecReduction(SDValue Op, SelectionDAG &DAG,

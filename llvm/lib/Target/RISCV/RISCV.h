@@ -201,6 +201,16 @@ public:
                         MachineFunctionAnalysisManager &MFAM);
 };
 
+/// Loads constants again where there are not enough SFPU registers.
+class RISCVSFPUConstantsPass
+    : public OptionalPassInfoMixin<RISCVSFPUConstantsPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF,
+                        MachineFunctionAnalysisManager &MFAM);
+};
+FunctionPass *createRISCVSFPUConstantsLegacyPass();
+void initializeRISCVSFPUConstantsLegacyPass(PassRegistry &);
+
 FunctionPass *createRISCVInsertVSETVLILegacyPass();
 void initializeRISCVInsertVSETVLILegacyPass(PassRegistry &);
 extern char &RISCVInsertVSETVLILegacyID;

@@ -15,6 +15,13 @@
 // "sfpnop" and ".ttinsn 0x8f000000". A word is disassembled by name if all of
 // its bits are covered by the operands below, and as .ttinsn otherwise.
 //
+// The definitions come in pairs. SFP* is the instruction for the assembler and
+// disassembler, with the operands that are visible there. PseudoSFP* is used
+// for code generation and also describes which registers are really read and
+// written. As an instruction leaves lanes that are not enabled unchanged, all
+// of them have a $passthru operand which holds the previous value of $vd, or is
+// undefined if that doesn't matter.
+//
 //===----------------------------------------------------------------------===//
 
 //===----------------------------------------------------------------------===//
@@ -66,6 +73,8 @@ class SFPUSImm<int width>
 def sfpu_uimm2  : SFPUUImm<2>;
 def sfpu_uimm3  : SFPUUImm<3>;
 def sfpu_uimm4  : SFPUUImm<4>;
+// The modifier of an sfpiadd that adds registers.
+def sfpu_iadd_add : TImmLeaf<i32, "return Imm == 4;">;
 def sfpu_uimm5  : SFPUUImm<5>;
 def sfpu_uimm10 : SFPUUImm<10>;
 def sfpu_uimm12 : SFPUUImm<12>;
@@ -388,3 +397,300 @@ def SFPCONFIG : SFPUInst<0x91, (outs),
   let Word{7-4} = dest;
   let Word{3-0} = mod;
 }
+
+//===----------------------------------------------------------------------===//
+// Pseudo-instructions
+//===----------------------------------------------------------------------===//
+
+// PseudoSFP<x> has the operands of SFP<x>, and in addition $passthru as its
+// first one unless SFP<x> has a tied operand itself.
+class SFPUPseudo<dag outs, dag ins>
+    : Pseudo<outs, ins, []>, Sched<[WriteSTW]> {
+  Pseudo Pseudo = !cast<Pseudo>(NAME); // Used as a key.
+  Instruction BaseInstr = !cast<Instruction>(!subst("PseudoSFP", "SFP", NAME));
+  let Predicates = [HasVendorXTTTensixBH];
+  let hasSideEffects = 0;
+  let mayLoad = 0;
+  let mayStore = 0;
+}
+
+def SFPUPseudosTable : GenericTable {
+  let FilterClass = "SFPUPseudo";
+  let CppTypeName = "SFPUPseudoInfo";
+  let Fields = ["Pseudo", "BaseInstr"];
+  let PrimaryKey = ["Pseudo"];
+  let PrimaryKeyName = "getSFPUPseudoInfo";
+}
+
+class SFPUPseudoMerge<dag inputs>
+    : SFPUPseudo<(outs SFPR:$vd), !con((ins SFPR:$passthru), inputs)> {
+  let Constraints = "$vd = $passthru";
+}
+
+// The coprocessor's state isn't described by memory operands, and accesses to
+// Dst can also move the counters used by later ones. So keep them in order.
+let mayLoad = 1, mayStore = 1 in {
+def PseudoSFPLOAD
+    : SFPUPseudoMerge<(ins sfpu_uimm13:$addr, sfpu_uimm4:$mod,
+                           sfpu_uimm3:$addrmode)>;
+def PseudoSFPSTORE
+    : SFPUPseudo<(outs), (ins SFPRAny:$vd, sfpu_uimm13:$addr, sfpu_uimm4:$mod,
+                              sfpu_uimm3:$addrmode)>;
+} // mayLoad = 1, mayStore = 1
+
+def PseudoSFPLOADI
+    : SFPUPseudoMerge<(ins sfpu_uimm16:$imm, sfpu_uimm4:$mod)>;
+
+// Only half of the register is written, so VD is also an input.
+let Constraints = "$vd = $vd_in" in
+def PseudoSFPLOADI_HALF
+    : SFPUPseudo<(outs SFPR:$vd), (ins SFPR:$vd_in, sfpu_uimm16:$imm,
+                                       sfpu_uimm4:$mod)> {
+  let BaseInstr = SFPLOADI;
+}
+
+def PseudoSFPMAD
+    : SFPUPseudoMerge<(ins SFPRAny:$va, SFPRAny:$vb, SFPRAny:$vc,
+                           sfpu_uimm4:$mod)>;
+def PseudoSFPADD
+    : SFPUPseudoMerge<(ins SFPRAny:$vb, SFPRAny:$vc, sfpu_uimm4:$mod)>;
+def PseudoSFPMUL
+    : SFPUPseudoMerge<(ins SFPRAny:$va, SFPRAny:$vb, sfpu_uimm4:$mod)>;
+
+def PseudoSFPAND
+    : SFPUPseudoMerge<(ins SFPRAny:$vb, SFPRAny:$vc, sfpu_uimm4:$mod)>;
+def PseudoSFPOR
+    : SFPUPseudoMerge<(ins SFPRAny:$vb, SFPRAny:$vc, sfpu_uimm4:$mod)>;
+def PseudoSFPMOV : SFPUPseudoMerge<(ins SFPRAny:$vc, sfpu_uimm4:$mod)>;
+
+// Here VD is also an input, so a lane that isn't enabled keeps that input.
+let isCommutable = 1, Constraints = "$vd = $vd_in" in {
+// VD = VC +/- VD. Only commutable for additions.
+def PseudoSFPIADD
+    : SFPUPseudo<(outs SFPR:$vd), (ins SFPR:$vd_in, SFPRAny:$vc,
+                                       sfpu_simm12:$imm, sfpu_uimm4:$mod)>;
+def PseudoSFPXOR
+    : SFPUPseudo<(outs SFPR:$vd), (ins SFPR:$vd_in, SFPRAny:$vc)>;
+}
+// VD = VC + immediate
+def PseudoSFPIADD_I : SFPUPseudoMerge<(ins SFPRAny:$vc, sfpu_simm12:$imm,
+                                           sfpu_uimm4:$mod)> {
+  let BaseInstr = SFPIADD;
+}
+
+// Set all lanes to a 32-bit constant, with one or two sfploadi.
+let Predicates = [HasVendorXTTTensixBH], hasSideEffects = 0, mayLoad = 0,
+    mayStore = 0, isReMaterializable = 1, isMoveImm = 1, Size = 8 in
+def PseudoSFPLI : Pseudo<(outs SFPR:$vd), (ins i32imm:$imm), []>,
+                  Sched<[WriteSTW]>;
+// The same, but only in lanes that are enabled.
+let Predicates = [HasVendorXTTTensixBH], hasSideEffects = 0, mayLoad = 0,
+    mayStore = 0, Size = 8, Constraints = "$vd = $passthru" in
+def PseudoSFPLI_MERGE
+    : Pseudo<(outs SFPR:$vd), (ins SFPR:$passthru, i32imm:$imm), []>,
+      Sched<[WriteSTW]>;
+
+class SFPUPat<dag pattern, dag result> : Pat<pattern, result> {
+  let Predicates = [HasVendorXTTTensixBH];
+}
+
+let Predicates = [HasVendorXTTTensixBH] in
+// v32f32 is converted to v32i32 first.
+defm Select_SFPR : SelectCC_GPR_rrirr<SFPR, v32i32>;
+
+//===----------------------------------------------------------------------===//
+// Patterns
+//===----------------------------------------------------------------------===//
+
+// Only intrinsics are selected. There are no patterns for generic operations on
+// purpose, see IntrinsicsRISCVXTTSFPU.td.
+
+// All lanes are the constant with these bits. Made from loadi and loadi.half.
+def riscv_sfpu_li : RVSDNode<"SFPU_LI", SDTypeProfile<1, 1, [SDTCisVec<0>,
+                                                             SDTCisVT<1, i32>]>>;
+
+// (old, new), the new value in enabled lanes and the old one in others.
+def riscv_sfpu_assign_lv
+    : RVSDNode<"SFPU_ASSIGN_LV", SDTypeProfile<1, 2, [SDTCisVec<0>,
+                                                      SDTCisSameAs<0, 1>,
+                                                      SDTCisSameAs<0, 2>]>>;
+
+// Any SFPU value. Uses L8 to L11 for the constants they hold.
+def sfpusrc_i : ComplexPattern<v32i32, 1, "selectSFPUSrc">;
+def sfpusrc_f : ComplexPattern<v32f32, 1, "selectSFPUSrc">;
+
+// The patterns below also match an operation that is merged into a previous
+// value with assign.lv, as that is what the instruction does by itself.
+
+class SFPUOneUse<dag ops, dag frag>
+    : PatFrag<ops, frag, [{ return RISCVSFPU::isMergedNearby(N); }]>;
+
+// sfpload also has a chain, so count the uses of its value.
+def sfpu_load_oneuse
+    : PatFrag<(ops node:$mod, node:$addrmode, node:$addr),
+              (int_riscv_tt_sfp_load node:$mod, node:$addrmode, node:$addr),
+              [{ return RISCVSFPU::isMergedNearby(N); }]>;
+def sfpu_loadi_oneuse
+    : SFPUOneUse<(ops node:$mod, node:$imm),
+                 (int_riscv_tt_sfp_loadi node:$mod, node:$imm)>;
+def sfpu_mov_oneuse : SFPUOneUse<(ops node:$vc, node:$mod),
+                                 (int_riscv_tt_sfp_mov node:$vc, node:$mod)>;
+def sfpu_loadi_half_oneuse
+    : SFPUOneUse<(ops node:$old, node:$mod, node:$imm),
+                 (int_riscv_tt_sfp_loadi_half node:$old, node:$mod, node:$imm)>;
+// A constant that isn't in one of the registers L8 to L11.
+def sfpu_li_oneuse : PatFrag<(ops node:$imm), (riscv_sfpu_li node:$imm), [{
+  return RISCVSFPU::isMergedNearby(N) &&
+         !RISCVSFPU::getConstantReg(N->getConstantOperandVal(0));
+}]>;
+
+foreach vt = [v32i32, v32f32] in {
+defvar src = !if(!eq(vt, v32i32), sfpusrc_i, sfpusrc_f);
+def : SFPUPat<(vt (riscv_sfpu_li timm:$imm)), (PseudoSFPLI timm:$imm)>;
+
+def : SFPUPat<(vt (int_riscv_tt_sfp_load sfpu_uimm4:$mod, sfpu_uimm3:$addrmode,
+                                     sfpu_uimm13:$addr)),
+          (PseudoSFPLOAD (vt (IMPLICIT_DEF)), $addr, $mod, $addrmode)>;
+def : SFPUPat<(int_riscv_tt_sfp_store (vt (src vt:$vd)), sfpu_uimm4:$mod,
+                                  sfpu_uimm3:$addrmode, sfpu_uimm13:$addr),
+          (PseudoSFPSTORE $vd, $addr, $mod, $addrmode)>;
+def : SFPUPat<(vt (int_riscv_tt_sfp_loadi sfpu_uimm4:$mod, sfpu_uimm16:$imm)),
+          (PseudoSFPLOADI (vt (IMPLICIT_DEF)), $imm, $mod)>;
+// This writes only half of the register, so the old value isn't a passthru.
+def : SFPUPat<(vt (int_riscv_tt_sfp_loadi_half (vt SFPR:$old), sfpu_uimm4:$mod,
+                                               sfpu_uimm16:$imm)),
+              (PseudoSFPLOADI_HALF $old, $imm, $mod)>;
+def : SFPUPat<(vt (int_riscv_tt_sfp_mov (vt (src vt:$vc)), sfpu_uimm4:$mod)),
+          (PseudoSFPMOV (vt (IMPLICIT_DEF)), $vc, $mod)>;
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old), (vt (src vt:$vc)))),
+          (PseudoSFPMOV $old, $vc, 0)>;
+let AddedComplexity = 20 in {
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                                        (sfpu_li_oneuse timm:$imm))),
+              (PseudoSFPLI_MERGE $old, timm:$imm)>;
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                                        (sfpu_load_oneuse
+                                             sfpu_uimm4:$mod,
+                                             sfpu_uimm3:$addrmode,
+                                             sfpu_uimm13:$addr))),
+              (PseudoSFPLOAD $old, $addr, $mod, $addrmode)>;
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                                        (sfpu_loadi_oneuse
+                                             sfpu_uimm4:$mod,
+                                             sfpu_uimm16:$imm))),
+              (PseudoSFPLOADI $old, $imm, $mod)>;
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                                        (sfpu_loadi_half_oneuse
+                                             (vt SFPR:$old), sfpu_uimm4:$mod,
+                                             sfpu_uimm16:$imm))),
+              (PseudoSFPLOADI_HALF $old, $imm, $mod)>;
+def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                                        (sfpu_mov_oneuse (vt (src vt:$vc)),
+                                                         sfpu_uimm4:$mod))),
+              (PseudoSFPMOV $old, $vc, $mod)>;
+}
+}
+
+def : SFPUPat<(v32i32 (bitconvert (v32f32 SFPR:$v))), (v32i32 SFPR:$v)>;
+def : SFPUPat<(v32f32 (bitconvert (v32i32 SFPR:$v))), (v32f32 SFPR:$v)>;
+
+// Two inputs and a separate output.
+multiclass SFPUBinPat<ValueType vt, ComplexPattern src, SDPatternOperator op,
+                      SFPUPseudo inst, int mod> {
+  def _oneuse : SFPUOneUse<(ops node:$a, node:$b), (op node:$a, node:$b)>;
+  def : SFPUPat<(vt (op (vt (src vt:$a)), (vt (src vt:$b)))),
+            (inst (vt (IMPLICIT_DEF)), $a, $b, mod)>;
+  def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                               (!cast<PatFrag>(NAME # "_oneuse")
+                                    (vt (src vt:$a)),
+                                    (vt (src vt:$b))))),
+            (inst $old, $a, $b, mod)>;
+}
+
+// The same with a modifier as the last operand of an intrinsic.
+multiclass SFPUBinModPat<ValueType vt, ComplexPattern src, Intrinsic op,
+                         SFPUPseudo inst> {
+  def _oneuse : SFPUOneUse<(ops node:$a, node:$b, node:$mod),
+                           (op node:$a, node:$b, node:$mod)>;
+  def : SFPUPat<(vt (op (vt (src vt:$a)), (vt (src vt:$b)),
+                    sfpu_uimm4:$mod)),
+            (inst (vt (IMPLICIT_DEF)), $a, $b, $mod)>;
+  def : SFPUPat<(vt (riscv_sfpu_assign_lv (vt SFPR:$old),
+                               (!cast<PatFrag>(NAME # "_oneuse")
+                                    (vt (src vt:$a)),
+                                    (vt (src vt:$b)), sfpu_uimm4:$mod))),
+            (inst $old, $a, $b, $mod)>;
+}
+
+defm sfpu_mul : SFPUBinModPat<v32f32, sfpusrc_f, int_riscv_tt_sfp_mul,
+                               PseudoSFPMUL>;
+defm sfpu_add : SFPUBinModPat<v32f32, sfpusrc_f, int_riscv_tt_sfp_add,
+                               PseudoSFPADD>;
+
+def sfpu_mad_oneuse
+    : SFPUOneUse<(ops node:$a, node:$b, node:$c, node:$mod),
+                 (int_riscv_tt_sfp_mad node:$a, node:$b, node:$c, node:$mod)>;
+def : SFPUPat<(v32f32 (int_riscv_tt_sfp_mad (v32f32 (sfpusrc_f v32f32:$a)),
+                                        (v32f32 (sfpusrc_f v32f32:$b)),
+                                        (v32f32 (sfpusrc_f v32f32:$c)),
+                                        sfpu_uimm4:$mod)),
+          (PseudoSFPMAD (v32f32 (IMPLICIT_DEF)), $a, $b, $c, $mod)>;
+def : SFPUPat<(v32f32 (riscv_sfpu_assign_lv (v32f32 SFPR:$old),
+                                 (sfpu_mad_oneuse
+                                      (v32f32 (sfpusrc_f v32f32:$a)),
+                                      (v32f32 (sfpusrc_f v32f32:$b)),
+                                      (v32f32 (sfpusrc_f v32f32:$c)),
+                                      sfpu_uimm4:$mod))),
+          (PseudoSFPMAD $old, $a, $b, $c, $mod)>;
+
+// Bitwise operations. Modifier 1 is for an output that differs from the inputs.
+defm sfpu_and : SFPUBinPat<v32i32, sfpusrc_i, int_riscv_tt_sfp_and,
+                           PseudoSFPAND, 1>;
+defm sfpu_or : SFPUBinPat<v32i32, sfpusrc_i, int_riscv_tt_sfp_or, PseudoSFPOR,
+                          1>;
+
+// Operations that overwrite an input. They can only be merged into that input.
+def sfpu_xor_oneuse : SFPUOneUse<(ops node:$a, node:$b),
+                                 (int_riscv_tt_sfp_xor node:$a, node:$b)>;
+def : SFPUPat<(v32i32 (int_riscv_tt_sfp_xor (v32i32 (sfpusrc_i v32i32:$vc)),
+                                           (v32i32 SFPR:$vd))),
+          (PseudoSFPXOR $vd, $vc)>;
+def : SFPUPat<(v32i32 (riscv_sfpu_assign_lv (v32i32 SFPR:$vd),
+                                 (sfpu_xor_oneuse
+                                      (v32i32 (sfpusrc_i v32i32:$vc)),
+                                      (v32i32 SFPR:$vd)))),
+          (PseudoSFPXOR $vd, $vc)>;
+
+// Modifier 4 is an addition that leaves the lane flags unchanged, 6 is the same
+// for a subtraction and 5 for an immediate.
+def sfpu_iadd_oneuse
+    : SFPUOneUse<(ops node:$a, node:$b, node:$mod),
+                 (int_riscv_tt_sfp_iadd node:$a, node:$b, node:$mod)>;
+def : SFPUPat<(v32i32 (int_riscv_tt_sfp_iadd (v32i32 (sfpusrc_i v32i32:$vc)),
+                                         (v32i32 SFPR:$vd), sfpu_uimm4:$mod)),
+          (PseudoSFPIADD $vd, $vc, 0, $mod)>;
+def : SFPUPat<(v32i32 (riscv_sfpu_assign_lv (v32i32 SFPR:$vd),
+                                 (sfpu_iadd_oneuse
+                                      (v32i32 (sfpusrc_i v32i32:$vc)),
+                                      (v32i32 SFPR:$vd), sfpu_uimm4:$mod))),
+          (PseudoSFPIADD $vd, $vc, 0, $mod)>;
+
+def : SFPUPat<(v32i32 (riscv_sfpu_assign_lv (v32i32 SFPR:$vd),
+                                 (sfpu_iadd_oneuse
+                                      (v32i32 SFPR:$vd),
+                                      (v32i32 (sfpusrc_i v32i32:$vc)),
+                                      sfpu_iadd_add:$mod))),
+          (PseudoSFPIADD $vd, $vc, 0, $mod)>;
+
+def : SFPUPat<(v32i32 (int_riscv_tt_sfp_iadd_i (v32i32 SFPR:$vc), sfpu_simm12:$imm,
+                                           sfpu_uimm4:$mod)),
+          (PseudoSFPIADD_I (v32i32 (IMPLICIT_DEF)), $vc, $imm, $mod)>;
+def sfpu_iadd_i_oneuse
+    : SFPUOneUse<(ops node:$vc, node:$imm, node:$mod),
+                 (int_riscv_tt_sfp_iadd_i node:$vc, node:$imm, node:$mod)>;
+let AddedComplexity = 20 in
+def : SFPUPat<(v32i32 (riscv_sfpu_assign_lv (v32i32 SFPR:$old),
+                                 (sfpu_iadd_i_oneuse (v32i32 SFPR:$vc),
+                                                     sfpu_simm12:$imm,
+                                                     sfpu_uimm4:$mod))),
+          (PseudoSFPIADD_I $old, $vc, $imm, $mod)>;

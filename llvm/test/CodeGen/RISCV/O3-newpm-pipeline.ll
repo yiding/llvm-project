@@ -74,6 +74,7 @@
 ; CHECK-NEXT:     riscv-expand-pseudo-pre-ra
 ; CHECK-NEXT:     riscv-merge-base-offset
 ; CHECK-NEXT:     riscv-pre-alloc-zilsd-opt
+; CHECK-NEXT:     riscv-sfpu-constants
 ; CHECK-NEXT:     riscv-insert-read-write-csr
 ; CHECK-NEXT:     riscv-insert-write-vxrm
 ; CHECK-NEXT:     riscv-lpad-setup

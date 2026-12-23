@@ -96,6 +96,9 @@ private:
   /// Whether to spill the second interrupt CSR from X5 to the stack.
   bool SpillSecondInterruptCSR = false;
 
+  /// Whether an error for unsupported use of SFPU values was reported.
+  bool HasSFPUError = false;
+
   int64_t StackProbeSize = 0;
 
   /// Does it probe the stack for a dynamic allocation?
@@ -111,6 +114,9 @@ public:
   clone(BumpPtrAllocator &Allocator, MachineFunction &DestMF,
         const DenseMap<MachineBasicBlock *, MachineBasicBlock *> &Src2DstMBB)
       const override;
+
+  bool hasSFPUError() const { return HasSFPUError; }
+  void setHasSFPUError() { HasSFPUError = true; }
 
   int getVarArgsFrameIndex() const { return VarArgsFrameIndex; }
   void setVarArgsFrameIndex(int Index) { VarArgsFrameIndex = Index; }

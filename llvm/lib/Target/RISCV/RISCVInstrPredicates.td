@@ -78,6 +78,7 @@ def isSelectPseudo
                               Select_FPR16INX_Using_CC_GPR,
                               Select_FPR32_Using_CC_GPR,
                               Select_FPR32INX_Using_CC_GPR,
+                              Select_SFPR_Using_CC_GPR,
                               Select_FPR64_Using_CC_GPR,
                               Select_FPR64INX_Using_CC_GPR,
                               Select_FPR64IN32X_Using_CC_GPR

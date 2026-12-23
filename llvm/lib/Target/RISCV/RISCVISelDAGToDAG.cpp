@@ -16,6 +16,7 @@
 #include "MCTargetDesc/RISCVMatInt.h"
 #include "RISCVISelLowering.h"
 #include "RISCVInstrInfo.h"
+#include "RISCVSFPU.h"
 #include "RISCVSelectionDAGInfo.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
@@ -5316,9 +5317,11 @@ bool RISCVDAGToDAGISel::doPeepholeNoRegPassThru() {
       continue;
 
     const unsigned Opc = N->getMachineOpcode();
-    if (!RISCVVPseudosTable::getPseudoInfo(Opc) ||
-        !RISCVII::isFirstDefTiedToFirstUse(TII->get(Opc)) ||
-        !isImplicitDef(N->getOperand(0)))
+    if ((!RISCVVPseudosTable::getPseudoInfo(Opc) ||
+         !RISCVII::isFirstDefTiedToFirstUse(TII->get(Opc))) &&
+        !RISCVSFPU::hasPassthru(Opc, *TII))
+      continue;
+    if (!isImplicitDef(N->getOperand(0)))
       continue;
 
     SmallVector<SDValue> Ops;

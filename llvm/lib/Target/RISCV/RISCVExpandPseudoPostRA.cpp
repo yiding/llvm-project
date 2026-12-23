@@ -15,6 +15,7 @@
 #include "RISCV.h"
 #include "RISCVExpandPseudoBase.h"
 #include "RISCVInstrInfo.h"
+#include "RISCVSFPU.h"
 #include "RISCVSubtarget.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -75,6 +76,10 @@ bool RISCVExpandPseudoPostRAImpl::expandMI(
     return expandMovAddr(MBB, MBBI);
   case RISCV::PseudoAddUpperImm:
     return expandAddUpperImm(MBB, MBBI);
+  case RISCV::PseudoSFPLI:
+  case RISCV::PseudoSFPLI_MERGE:
+    RISCVSFPU::expandLoadImm(MBB, MBBI, *TII);
+    return true;
   case RISCV::PseudoMERGE:
     return expandMERGE(MBB, MBBI);
   }

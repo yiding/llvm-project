@@ -22,6 +22,7 @@
 #include "RISCVConstantPoolValue.h"
 #include "RISCVMachineFunctionInfo.h"
 #include "RISCVRegisterInfo.h"
+#include "RISCVSFPU.h"
 #include "TargetInfo/RISCVTargetInfo.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -1326,7 +1327,8 @@ static bool lowerRISCVVMachineInstrToMCInst(const MachineInstr *MI,
 }
 
 void RISCVAsmPrinter::lowerToMCInst(const MachineInstr *MI, MCInst &OutMI) {
-  if (lowerRISCVVMachineInstrToMCInst(MI, OutMI, STI))
+  if (lowerRISCVVMachineInstrToMCInst(MI, OutMI, STI) ||
+      RISCVSFPU::lowerToMCInst(*MI, OutMI, *STI->getInstrInfo()))
     return;
 
   OutMI.setOpcode(MI->getOpcode());

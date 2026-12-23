@@ -13,6 +13,7 @@
 #include "RISCVCallingConv.h"
 #include "RISCVMachineFunctionInfo.h"
 #include "RISCVRegisterInfo.h"
+#include "RISCVSFPU.h"
 #include "RISCVStateAttributes.h"
 #include "RISCVSubtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -417,6 +418,14 @@ static bool CC_RISCV_Impl(unsigned ValNo, MVT ValVT, MVT LocVT,
     }
   }
 
+  // SFPU values can't be passed, for which an error was reported. This is only
+  // to continue after that.
+  if (Subtarget.hasVendorXTTTensixBH() && RISCVSFPU::isSFPUType(LocVT)) {
+    State.addLoc(
+        CCValAssign::getReg(ValNo, ValVT, RISCV::LReg0, LocVT, LocInfo));
+    return false;
+  }
+
   // Any return value split in to more than two values can't be returned
   // directly. Vectors are returned via the available vector registers.
   if ((!LocVT.isVector() || Subtarget.isPExtPackedType(LocVT)) && IsRet &&
@@ -688,6 +697,14 @@ static bool CC_RISCV_FastCC(unsigned ValNo, MVT ValVT, MVT LocVT,
   const RISCVSubtarget &Subtarget = MF.getSubtarget<RISCVSubtarget>();
   const RISCVTargetLowering &TLI = *Subtarget.getTargetLowering();
   RISCVABI::ABI ABI = Subtarget.getTargetABI();
+
+  // SFPU values can't be passed, for which an error was reported. This is only
+  // to continue after that.
+  if (Subtarget.hasVendorXTTTensixBH() && RISCVSFPU::isSFPUType(LocVT)) {
+    State.addLoc(
+        CCValAssign::getReg(ValNo, ValVT, RISCV::LReg0, LocVT, LocInfo));
+    return false;
+  }
 
   if ((LocVT == MVT::f16 && Subtarget.hasStdExtZfhmin()) ||
       (LocVT == MVT::bf16 && Subtarget.hasStdExtZfbfmin())) {

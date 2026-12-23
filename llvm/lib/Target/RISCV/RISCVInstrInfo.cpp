@@ -15,6 +15,7 @@
 #include "MCTargetDesc/RISCVMatInt.h"
 #include "RISCV.h"
 #include "RISCVMachineFunctionInfo.h"
+#include "RISCVSFPU.h"
 #include "RISCVStateAttributes.h"
 #include "RISCVSubtarget.h"
 #include "llvm/ADT/STLExtras.h"
@@ -626,6 +627,12 @@ void RISCVInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
     }
   }
 
+  if (RISCV::SFPRRegClass.contains(DstReg) &&
+      RISCV::SFPRAnyRegClass.contains(SrcReg)) {
+    RISCVSFPU::copyPhysReg(MBB, MBBI, DL, DstReg, SrcReg, KillSrc, *this);
+    return;
+  }
+
   // VR->VR copies.
   const TargetRegisterClass *RegClass =
       TRI->getCommonMinimalPhysRegClass(SrcReg, DstReg);
@@ -668,6 +675,12 @@ void RISCVInstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
     Opcode = RISCV::FSW;
   } else if (RISCV::FPR64RegClass.hasSubClassEq(RC)) {
     Opcode = RISCV::FSD;
+  } else if (RISCVSFPU::isSFPURegClass(RC)) {
+    // There is no way to spill these.
+    RISCVSFPU::diagnoseSpill(MBB, I, SrcReg);
+    BuildMI(MBB, I, DebugLoc(), get(TargetOpcode::KILL))
+        .addReg(SrcReg, getKillRegState(IsKill));
+    return;
   } else if (RISCV::VRRegClass.hasSubClassEq(RC)) {
     Opcode = RISCV::VS1R_V;
   } else if (RISCV::VRM2RegClass.hasSubClassEq(RC)) {
@@ -760,6 +773,10 @@ void RISCVInstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
     Opcode = RISCV::FLW;
   } else if (RISCV::FPR64RegClass.hasSubClassEq(RC)) {
     Opcode = RISCV::FLD;
+  } else if (RISCVSFPU::isSFPURegClass(RC)) {
+    RISCVSFPU::diagnoseSpill(MBB, I, DstReg);
+    BuildMI(MBB, I, DL, get(TargetOpcode::IMPLICIT_DEF), DstReg);
+    return;
   } else if (RISCV::VRRegClass.hasSubClassEq(RC)) {
     Opcode = RISCV::VL1RE8_V;
   } else if (RISCV::VRM2RegClass.hasSubClassEq(RC)) {
@@ -4467,6 +4484,16 @@ bool RISCVInstrInfo::findCommutedOpIndices(const MachineInstr &MI,
     if (MI.getOperand(2).getReg() == RISCV::X0)
       return false;
     // Operands 1 and 2 are commutable, if we switch the opcode.
+    return fixCommutedOpIndices(SrcOpIdx1, SrcOpIdx2, 1, 2);
+  case RISCV::PseudoSFPIADD:
+    // Modifier 2 is a subtraction.
+    if (MI.getOperand(4).getImm() & 2)
+      return false;
+    [[fallthrough]];
+  case RISCV::PseudoSFPXOR:
+    // The output is limited to L0 to L7.
+    if (MI.getOperand(2).getReg().isPhysical())
+      return false;
     return fixCommutedOpIndices(SrcOpIdx1, SrcOpIdx2, 1, 2);
   case RISCV::QC_SELECTIEQ:
   case RISCV::QC_SELECTINE:

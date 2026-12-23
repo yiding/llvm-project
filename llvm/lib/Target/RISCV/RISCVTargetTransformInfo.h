@@ -303,6 +303,11 @@ public:
     if (DataTypeVT.isFixedLengthVector() && !ST->useRVVForFixedLengthVectors())
       return false;
 
+    // These are SFPU values, which are never in memory.
+    if (ST->hasVendorXTTTensixBH() && DataTypeVT.isFixedLengthVector() &&
+        DataTypeVT.getVectorNumElements() >= 32)
+      return false;
+
     EVT ElemType = DataTypeVT.getScalarType();
     if (!ST->enableUnalignedVectorMem() && Alignment < ElemType.getStoreSize())
       return false;
@@ -329,6 +334,11 @@ public:
 
     // Only support fixed vectors if we know the minimum vector size.
     if (DataTypeVT.isFixedLengthVector() && !ST->useRVVForFixedLengthVectors())
+      return false;
+
+    // These are SFPU values, which are never in memory.
+    if (ST->hasVendorXTTTensixBH() && DataTypeVT.isFixedLengthVector() &&
+        DataTypeVT.getVectorNumElements() >= 32)
       return false;
 
     // We also need to check if the vector of address is valid.

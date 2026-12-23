@@ -17,6 +17,7 @@
 #include "RISCVConstantPoolValue.h"
 #include "RISCVMachineFunctionInfo.h"
 #include "RISCVRegisterInfo.h"
+#include "RISCVSFPU.h"
 #include "RISCVSelectionDAGInfo.h"
 #include "RISCVSubtarget.h"
 #include "RISCVVectorUtils.h"
@@ -250,8 +251,16 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
     }
   }
 
+  if (Subtarget.hasVendorXTTTensixBH()) {
+    addRegisterClass(MVT::v32i32, &RISCV::SFPRRegClass);
+    addRegisterClass(MVT::v32f32, &RISCV::SFPRRegClass);
+  }
+
   // Compute derived properties from the register classes.
   computeRegisterProperties(STI.getRegisterInfo());
+
+  if (Subtarget.hasVendorXTTTensixBH())
+    addSFPUOperationActions();
 
   setStackPointerRegisterToSaveRestore(RISCV::X2);
 
@@ -2087,6 +2096,9 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
 
   if (Subtarget.hasVendorXTHeadMemPair())
     setTargetDAGCombine({ISD::LOAD, ISD::STORE});
+  if (Subtarget.hasVendorXTTTensixBH())
+    setTargetDAGCombine({ISD::INTRINSIC_WO_CHAIN, ISD::BITCAST,
+                         ISD::BUILD_VECTOR, ISD::INSERT_VECTOR_ELT});
   if (Subtarget.useRVVForFixedLengthVectors() || Subtarget.hasStdExtP())
     setTargetDAGCombine(ISD::BITCAST);
   if (Subtarget.hasStdExtP() && Subtarget.is64Bit())
@@ -2128,6 +2140,12 @@ RISCVTargetLowering::getPreferredVectorAction(MVT VT) const {
     if (VT == MVT::v2i16 || VT == MVT::v4i8)
       return TypeWidenVector;
 
+  // Don't turn ordinary vectors into SFPU values, by using more lanes or larger
+  // ones.
+  if (Subtarget.hasVendorXTTTensixBH() && VT.isFixedLengthVector() &&
+      VT.getVectorNumElements() > 1)
+    return TypeSplitVector;
+
   return TargetLoweringBase::getPreferredVectorAction(VT);
 }
 
@@ -2136,6 +2154,8 @@ EVT RISCVTargetLowering::getSetCCResultType(const DataLayout &DL,
                                             EVT VT) const {
   if (!VT.isVector())
     return getPointerTy(DL);
+  if (Subtarget.hasVendorXTTTensixBH() && RISCVSFPU::isSFPUType(VT))
+    return VT.changeVectorElementTypeToInteger();
   if (Subtarget.hasVInstructions() &&
       (VT.isScalableVector() || Subtarget.useRVVForFixedLengthVectors()))
     return EVT::getVectorVT(Context, MVT::i1, VT.getVectorElementCount());
@@ -3380,6 +3400,11 @@ static bool useRVVForFixedLengthVectorVT(MVT VT,
                                          const RISCVSubtarget &Subtarget) {
   assert(VT.isFixedLengthVector() && "Expected a fixed length vector type!");
   if (!Subtarget.useRVVForFixedLengthVectors())
+    return false;
+
+  // These are SFPU values. Split anything larger too, instead of using RVV
+  // types that would later be split into values for the SFPU.
+  if (Subtarget.hasVendorXTTTensixBH() && VT.getVectorNumElements() >= 32)
     return false;
 
   // We only support a set of vector types with a consistent maximum fixed size
@@ -8680,6 +8705,10 @@ static SDValue lowerCONVERT_FROM_ARBITRARY_FP(SDValue Op, SelectionDAG &DAG,
 
 SDValue RISCVTargetLowering::LowerOperation(SDValue Op,
                                             SelectionDAG &DAG) const {
+  if (Subtarget.hasVendorXTTTensixBH())
+    if (SDValue V = lowerSFPUOperation(Op, DAG))
+      return V;
+
   switch (Op.getOpcode()) {
   default:
     reportFatalInternalError(
@@ -26289,6 +26318,10 @@ SDValue RISCVTargetLowering::PerformDAGCombine(SDNode *N,
   const MVT XLenVT = Subtarget.getXLenVT();
   SDLoc DL(N);
 
+  if (Subtarget.hasVendorXTTTensixBH())
+    if (SDValue V = performSFPUCombine(N, DAG))
+      return V;
+
   // Helper to call SimplifyDemandedBits on an operand of N where only some low
   // bits are demanded. N will be added to the Worklist if it was not deleted.
   // Caller should return SDValue(N, 0) if this returns true.
@@ -29384,6 +29417,7 @@ RISCVTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   case RISCV::Select_FPR16_Using_CC_GPR:
   case RISCV::Select_FPR16INX_Using_CC_GPR:
   case RISCV::Select_FPR32_Using_CC_GPR:
+  case RISCV::Select_SFPR_Using_CC_GPR:
   case RISCV::Select_FPR32INX_Using_CC_GPR:
   case RISCV::Select_FPR64_Using_CC_GPR:
   case RISCV::Select_FPR64INX_Using_CC_GPR:
@@ -29696,6 +29730,9 @@ SDValue RISCVTargetLowering::LowerFormalArguments(
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
 
   MachineFunction &MF = DAG.getMachineFunction();
+
+  if (Subtarget.hasVendorXTTTensixBH())
+    diagnoseSFPUCallValues(Ins, {}, DL, DAG);
 
   switch (CallConv) {
   default:
@@ -30052,6 +30089,9 @@ SDValue RISCVTargetLowering::LowerCall(CallLoweringInfo &CLI,
     checkRISCVStateCall(MF.getFunction(), GA->getGlobal());
   else if (auto *ES = dyn_cast<ExternalSymbolSDNode>(Callee))
     checkRISCVStateCall(MF.getFunction(), ES->getSymbol());
+
+  if (Subtarget.hasVendorXTTTensixBH())
+    diagnoseSFPUCallValues(Ins, Outs, DL, DAG);
 
   // Set type id for call site info.
   setTypeIdForCallsiteInfo(CB, MF, CSInfo);
@@ -30585,6 +30625,9 @@ RISCVTargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
                                  const SmallVectorImpl<SDValue> &OutVals,
                                  const SDLoc &DL, SelectionDAG &DAG) const {
   MachineFunction &MF = DAG.getMachineFunction();
+
+  if (Subtarget.hasVendorXTTTensixBH())
+    diagnoseSFPUCallValues({}, Outs, DL, DAG);
 
   // Stores the assignment of the return value to a location.
   SmallVector<CCValAssign, 16> RVLocs;
@@ -31716,6 +31759,10 @@ EVT RISCVTargetLowering::getOptimalMemOpType(
     LLVMContext &Context, const MemOp &Op,
     const AttributeList &FuncAttributes) const {
   if (!Subtarget.hasVInstructions())
+    return MVT::Other;
+
+  // The best type could be that of an SFPU value.
+  if (Subtarget.hasVendorXTTTensixBH())
     return MVT::Other;
 
   if (FuncAttributes.hasFnAttr(Attribute::NoImplicitFloat))
