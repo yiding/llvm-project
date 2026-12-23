@@ -1034,6 +1034,10 @@ RISCVRegisterInfo::getLargestLegalSuperClass(const TargetRegisterClass *RC,
     return &RISCV::VRM4RegClass;
   if (RC == &RISCV::VRM8NoV0RegClass)
     return &RISCV::VRM8RegClass;
+  // A value can move to another register after the instruction that needs it in
+  // a certain one.
+  if (RISCV::SFPRRegClass.hasSubClass(RC))
+    return &RISCV::SFPRRegClass;
   return RC;
 }
 

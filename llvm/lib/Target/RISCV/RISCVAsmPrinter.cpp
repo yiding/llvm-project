@@ -36,7 +36,9 @@
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCCodeEmitter.h"
 #include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCFixup.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstBuilder.h"
 #include "llvm/MC/MCObjectFileInfo.h"
@@ -46,6 +48,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CHERICapabilityFormat.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
 #include "llvm/Transforms/Instrumentation/HWAddressSanitizer.h"
@@ -130,6 +133,10 @@ private:
   void emitNTLHint(const MachineInstr *MI);
 
   void emitLpadAlignedCall(const MachineInstr &MI);
+
+  std::unique_ptr<MCCodeEmitter> SFPUCodeEmitter;
+  std::unique_ptr<MCInstPrinter> SFPUInstPrinter;
+  void emitSFPURunTimeImm(const MachineInstr &MI);
 
   // XRay Support
   void LowerPATCHABLE_FUNCTION_ENTER(const MachineInstr *MI);
@@ -389,6 +396,54 @@ void RISCVAsmPrinter::emitNTLHint(const MachineInstr *MI) {
   EmitToStreamer(*OutStreamer, Hint);
 }
 
+/// Emit an SFPU instruction with an immediate that is only known at run time.
+/// This is the only place that knows about the instructions for it; before that
+/// it looks like the SFPU instruction itself.
+void RISCVAsmPrinter::emitSFPURunTimeImm(const MachineInstr &MI) {
+  unsigned Opcode = MI.getOpcode();
+  auto GetReg = [&](RISCV::OpName Name) {
+    return MI.getOperand(RISCV::getNamedOperandIdx(Opcode, Name)).getReg();
+  };
+  Register Tmp = GetReg(RISCV::OpName::tmp), Imm = GetReg(RISCV::OpName::imm),
+           Buf = GetReg(RISCV::OpName::buf);
+
+  // The instruction with the immediate 0. .ttinsn and all instructions that are
+  // written like it have their word rotated left by two bits.
+  MCInst BaseInst;
+  RISCVSFPU::lowerToMCInst(MI, BaseInst, *STI->getInstrInfo());
+  if (!SFPUCodeEmitter)
+    SFPUCodeEmitter.reset(
+        TM.getTarget().createMCCodeEmitter(*TM.getMCInstrInfo(), OutContext));
+  SmallVector<char, 4> Code;
+  SmallVector<MCFixup, 1> Fixups;
+  SFPUCodeEmitter->encodeInstruction(BaseInst, Code, Fixups, *STI);
+  assert(Code.size() == 4 && Fixups.empty() && "Unexpected SFPU instruction");
+  uint32_t Word =
+      llvm::rotr<uint32_t>(support::endian::read32le(Code.data()), 2);
+
+  if (isVerbose()) {
+    if (!SFPUInstPrinter)
+      SFPUInstPrinter.reset(TM.getTarget().createMCInstPrinter(
+          TM.getTargetTriple(), 0, TM.getMCAsmInfo(), *TM.getMCInstrInfo(),
+          TM.getMCRegisterInfo()));
+    std::string Comment;
+    raw_string_ostream OS(Comment);
+    SFPUInstPrinter->printInst(&BaseInst, 0, "", *STI, OS);
+    std::replace(Comment.begin(), Comment.end(), '\t', ' ');
+    OutStreamer->AddComment(StringRef(Comment).trim() + ", with immediate " +
+                            RISCVInstPrinter::getRegisterName(CLOpts, Imm));
+  }
+
+  SmallVector<MCInst, 2> LoadWord;
+  RISCVMatInt::generateMCInstSeq(SignExtend64<32>(Word), *STI, Tmp, LoadWord);
+  for (const MCInst &Inst : LoadWord)
+    EmitToStreamer(*OutStreamer, Inst);
+  EmitToStreamer(*OutStreamer,
+                 MCInstBuilder(RISCV::ADD).addReg(Tmp).addReg(Tmp).addReg(Imm));
+  EmitToStreamer(*OutStreamer,
+                 MCInstBuilder(RISCV::SW).addReg(Tmp).addReg(Buf).addImm(0));
+}
+
 void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
   RISCV_MC::verifyInstructionPredicates(MI->getOpcode(), STI->getFeatureBits());
 
@@ -397,6 +452,11 @@ void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
   // Do any auto-generated pseudo lowerings.
   if (MCInst OutInst; lowerPseudoInstExpansion(MI, OutInst)) {
     EmitToStreamer(*OutStreamer, OutInst);
+    return;
+  }
+
+  if (RISCVSFPU::hasRunTimeImm(MI->getOpcode())) {
+    emitSFPURunTimeImm(*MI);
     return;
   }
 

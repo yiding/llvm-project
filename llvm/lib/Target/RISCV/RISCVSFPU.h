@@ -20,9 +20,13 @@
 
 namespace llvm {
 
+class Function;
 class MCInst;
 class ScheduleDAGMutation;
+class SDLoc;
 class SDNode;
+class SDValue;
+class SelectionDAG;
 
 namespace RISCVSFPU {
 
@@ -57,17 +61,25 @@ Register getConstantReg(uint32_t Value);
 /// all bits. Return false if it isn't known or not all bits are written.
 bool getLoadImmValue(unsigned Mod, uint16_t Imm, uint32_t &Value);
 
+/// Return the address of the Tensix instruction buffer. Storing an instruction
+/// there has the same effect as executing it with .ttinsn.
+SDValue getInstrBuf(const SDLoc &DL, SelectionDAG &DAG);
+
 /// Whether the only use of N merges it into another value, soon after N in the
 /// source. Selecting both as one instruction is only good then: it is where the
 /// merge is, so the inputs of N have to be kept until there.
 bool isMergedNearby(const SDNode *N);
 
-/// Whether operand 1 of the pseudo-instruction Opcode is only the value that
-/// disabled lanes keep.
-bool hasPassthru(unsigned Opcode, const TargetInstrInfo &TII);
+/// Whether the first input of the pseudo-instruction Opcode is only the value
+/// that disabled lanes keep.
+bool hasPassthru(unsigned Opcode);
 
-/// Lower an SFPU pseudo-instruction to its base instruction. Return false if MI
-/// isn't one.
+/// Whether the pseudo-instruction Opcode has an immediate that is only known at
+/// run time. The core has to make the instruction and store it.
+bool hasRunTimeImm(unsigned Opcode);
+
+/// Lower an SFPU pseudo-instruction to its base instruction. An immediate that
+/// is only known at run time is 0 there. Return false if MI isn't one.
 bool lowerToMCInst(const MachineInstr &MI, MCInst &OutMI,
                    const TargetInstrInfo &TII);
 

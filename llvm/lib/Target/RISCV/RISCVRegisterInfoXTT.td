@@ -25,8 +25,20 @@ class SFPURegisterClass<dag regList>
 // L0 to L7 can hold any value.
 def SFPR : SFPURegisterClass<(sequence "LReg%u", 0, 7)>;
 
+// For instructions that read or write a certain register without having an
+// operand for it. An operand with one of these classes describes that. A value
+// which is only used there can live in that register all the time, without
+// copies.
+foreach Index = 0-7 in
+  def SFPR#Index : SFPURegisterClass<(add !cast<Register>("LReg"#Index))>;
+
 // L8 to L15 hold constants: L8 is 0.8373, L9 is 0, L10 is 1.0 and L15 is twice
 // the lane number. L11 to L14 can be changed with SFPCONFIG. By convention L11
 // is -1.0. They are never allocated, so a virtual register of this class
 // behaves like one of SFPR.
 def SFPRAny : SFPURegisterClass<(sequence "LReg%u", 0, 15)>;
+
+// The registers that sfpstore can read. If the field for VD is at least 12,
+// most instructions are not executed but written to the configuration as a
+// template for sfploadmacro, and this is the field for its source.
+def SFPRStore : SFPURegisterClass<(sequence "LReg%u", 0, 11)>;

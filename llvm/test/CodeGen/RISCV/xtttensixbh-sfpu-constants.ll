@@ -10,8 +10,8 @@ define void @registers() nounwind {
 ; CHECK-NEXT:    sfpmad L0, L0, L8, L11, 0
 ; CHECK-NEXT:    sfpadd L0, L0, L10, 0
 ; CHECK-NEXT:    sfpstore L0, 0, 0, 7
-; CHECK-NEXT:    sfpiadd L0, L9, 0, 6
 ; CHECK-NEXT:    sfpstore L9, 0, 0, 7
+; CHECK-NEXT:    sfpiadd L0, L9, 0, 6
 ; CHECK-NEXT:    sfpstore L0, 0, 4, 7
 ; CHECK-NEXT:    ret
   %a = call <32 x float> @llvm.riscv.tt.sfp.load(i32 0, i32 7, i32 0)
@@ -128,8 +128,8 @@ define void @loadi() nounwind {
 define void @half_precision() nounwind {
 ; CHECK-LABEL: half_precision:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    sfploadi L0, 31744, 1
 ; CHECK-NEXT:    sfpstore L11, 0, 0, 7
+; CHECK-NEXT:    sfploadi L0, 31744, 1
 ; CHECK-NEXT:    sfpstore L0, 0, 0, 7
 ; CHECK-NEXT:    sfploadi L0, 1, 1
 ; CHECK-NEXT:    sfpstore L0, 0, 0, 7

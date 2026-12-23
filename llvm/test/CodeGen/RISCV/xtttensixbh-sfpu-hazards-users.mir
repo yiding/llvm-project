@@ -10,6 +10,7 @@
   @__instrn_buffer = external global [0 x i32]
   define void @known(i32 %w, ptr %p) { ret void }
   define void @pseudos(i32 %w, ptr %p) { ret void }
+  define void @runtime_immediates(i32 %w, ptr %p) { ret void }
   define void @runtime_word(i32 %w, ptr %p) { ret void }
   define void @runtime_word_expanded(i32 %w, ptr %p) { ret void }
   define void @instrn_buffer(i32 %w, ptr %p) { ret void }
@@ -67,6 +68,52 @@ body: |
     $lreg5 = PseudoSFPAND undef $lreg5, $lreg1, $lreg3, 1
     $lreg1 = PseudoSFPMAD undef $lreg1, $lreg2, $lreg3, $lreg4, 0
     $lreg5 = PseudoSFPAND undef $lreg5, $lreg3, killed $lreg1, 1
+    PseudoRET
+...
+---
+# Pseudo-instructions with an immediate that is only known at run time have the
+# same hazards as those with a constant.
+name: runtime_immediates
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: runtime_immediates
+    ; CHECK: $lreg1, early-clobber $x12 = PseudoSFPMULI_RT $lreg1, $x10, 0, $x11
+    ; CHECK-NEXT: SFPNOP
+    ; CHECK-NEXT: $lreg1 = PseudoSFPIADD $lreg1, $lreg3, 0, 4
+    ; CHECK-NEXT: $lreg1 = PseudoSFPMAD undef $lreg1, $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT: $lreg1, early-clobber $x12 = PseudoSFPIADD_I_RT undef $lreg1, $lreg1, $x10, 5, $x11
+    ; CHECK-NEXT: $lreg1 = PseudoSFPMAD undef $lreg1, $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT: SFPNOP
+    ; CHECK-NEXT: $lreg1, early-clobber $x12 = PseudoSFPLOADI_HALF_RT $lreg1, $x10, 8, $x11
+    ; CHECK-NEXT: early-clobber $x12 = PseudoSFPCONFIG_I_RT 4, $x10, 1, $x11
+    ; CHECK-NEXT: SFPNOP
+    ; CHECK-NEXT: SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT: early-clobber $x12 = PseudoSFPCONFIG_I_RT 15, $x10, 1, $x11
+    ; CHECK-NEXT: SFPNOP
+    ; CHECK-NEXT: $lreg12 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT: PseudoSFPCONFIG_I 8, 0, 3
+    ; CHECK-NEXT: SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT: early-clobber $x12 = PseudoSFPCONFIG_I_RT 8, $x10, 3, $x11
+    ; CHECK-NEXT: SFPNOP
+    ; CHECK-NEXT: SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT: PseudoRET
+    $lreg1, early-clobber $x12 = PseudoSFPMULI_RT $lreg1, $x10, 0, $x11
+    $lreg1 = PseudoSFPIADD $lreg1, $lreg3, 0, 4
+    $lreg1 = PseudoSFPMAD undef $lreg1, $lreg2, $lreg3, $lreg4, 0
+    $lreg1, early-clobber $x12 = PseudoSFPIADD_I_RT undef $lreg1, $lreg1, $x10, 5, $x11
+    $lreg1 = PseudoSFPMAD undef $lreg1, $lreg2, $lreg3, $lreg4, 0
+    $lreg1, early-clobber $x12 = PseudoSFPLOADI_HALF_RT $lreg1, $x10, 8, $x11
+    ; A sequence, the backdoor and Misc. This keeps all of Misc if the immediate
+    ; is 0.
+    $x12 = PseudoSFPCONFIG_I_RT 4, $x10, 1, $x11
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    $x12 = PseudoSFPCONFIG_I_RT 15, $x10, 1, $x11
+    $lreg12 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    PseudoSFPCONFIG_I 8, 0, 3
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    $x12 = PseudoSFPCONFIG_I_RT 8, $x10, 3, $x11
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
     PseudoRET
 ...
 ---

@@ -24,6 +24,7 @@ namespace {
 struct SFPUPseudoInfo {
   uint16_t Pseudo;
   uint16_t BaseInstr;
+  bool HasPassthru;
 };
 
 struct SFPUBaseInstr {
@@ -78,39 +79,57 @@ Register RISCVSFPU::getConstantReg(uint32_t Value) {
   }
 }
 
-static bool isTied(const MCInstrDesc &Desc) {
-  return Desc.getNumOperands() > 1 &&
-         Desc.getOperandConstraint(1, MCOI::TIED_TO) == 0;
+bool RISCVSFPU::hasPassthru(unsigned Opcode) {
+  const SFPUPseudoInfo *Info = getSFPUPseudoInfo(Opcode);
+  return Info && Info->HasPassthru;
 }
 
-bool RISCVSFPU::hasPassthru(unsigned Opcode, const TargetInstrInfo &TII) {
-  unsigned BaseInstr = getBaseInstr(Opcode);
-  if (!BaseInstr || !isTied(TII.get(Opcode)))
-    return false;
-  // PseudoSFPIADD_I is encoded as an instruction which can read VD, but doesn't
-  // if there is an immediate.
-  return Opcode == RISCV::PseudoSFPIADD_I || !isTied(TII.get(BaseInstr));
+bool RISCVSFPU::hasRunTimeImm(unsigned Opcode) {
+  return getBaseInstr(Opcode) && getNamedOperandIdx(Opcode, OpName::buf) != -1;
 }
 
 bool RISCVSFPU::lowerToMCInst(const MachineInstr &MI, MCInst &OutMI,
                               const TargetInstrInfo &TII) {
-  unsigned BaseInstr = getBaseInstr(MI.getOpcode());
+  unsigned Opcode = MI.getOpcode();
+  unsigned BaseInstr = getBaseInstr(Opcode);
   if (!BaseInstr)
     return false;
 
+  // Both have the same operands, by name. What only the pseudo-instruction has
+  // is not encoded.
+  const MCInstrDesc &Desc = TII.get(BaseInstr);
   OutMI.setOpcode(BaseInstr);
-  bool KeepsTied = isTied(TII.get(BaseInstr));
-  bool DropsPassthru = hasPassthru(MI.getOpcode(), TII);
-  for (const auto &[Idx, MO] : enumerate(MI.explicit_operands())) {
-    if (Idx == 1 && DropsPassthru) {
-      if (KeepsTied)
-        OutMI.addOperand(MCOperand::createReg(MI.getOperand(0).getReg()));
+  for (unsigned I = 0, E = Desc.getNumOperands(); I != E; ++I)
+    OutMI.addOperand(MCOperand());
+  for (OpName Name :
+       {OpName::vd, OpName::vd_in, OpName::vc, OpName::vc_in, OpName::va,
+        OpName::vb, OpName::imm, OpName::mod, OpName::rnd, OpName::addr,
+        OpName::addrmode, OpName::dest}) {
+    int BaseIdx = getNamedOperandIdx(BaseInstr, Name);
+    if (BaseIdx == -1)
       continue;
+    OpName From = Name;
+    // This is tied to an output but not read, and thus not an operand of all
+    // pseudo-instructions.
+    if (Name == OpName::vd_in)
+      From = OpName::vd;
+    // The immediates of all pseudo-instructions have the same name.
+    if (Name == OpName::addr)
+      From = OpName::imm;
+
+    int Idx = getNamedOperandIdx(Opcode, From);
+    const MachineOperand *MO = Idx == -1 ? nullptr : &MI.getOperand(Idx);
+    MCOperand &Out = OutMI.getOperand(BaseIdx);
+    if (Desc.operands()[BaseIdx].RegClass != -1) {
+      // The number of something else can also be encoded as a register. L0 is
+      // for fields without effect.
+      if (MO && MO->isReg())
+        Out = MCOperand::createReg(MO->getReg());
+      else
+        Out = MCOperand::createReg(RISCV::LReg0 + (MO ? MO->getImm() : 0));
+    } else {
+      Out = MCOperand::createImm(MO && MO->isImm() ? MO->getImm() : 0);
     }
-    if (MO.isReg())
-      OutMI.addOperand(MCOperand::createReg(MO.getReg()));
-    else
-      OutMI.addOperand(MCOperand::createImm(MO.getImm()));
   }
   return true;
 }
@@ -367,25 +386,33 @@ void RISCVSFPU::diagnoseSpill(MachineBasicBlock &MBB,
 namespace {
 /// The scheduler tries not to use too many registers, but if it fails to do
 /// that the values can't be spilled. The programmer can only make a program fit
-/// if we keep the order of the instructions that use SFPU registers.
+/// if we keep the order of the SFPU instructions.
 class SFPUOrderMutation : public ScheduleDAGMutation {
 public:
-  void apply(ScheduleDAGInstrs *DAGInstrs) override {
-    auto *DAG = static_cast<ScheduleDAGMILive *>(DAGInstrs);
-    SUnit *Last = nullptr;
-    for (SUnit &SU : DAG->SUnits) {
-      if (none_of(SU.getInstr()->operands(), [&](const MachineOperand &MO) {
-            return MO.isReg() && MO.getReg().isVirtual() &&
-                   RISCVSFPU::isSFPURegClass(DAG->MRI.getRegClass(MO.getReg()));
-          }))
-        continue;
-      if (Last)
-        DAG->addEdge(&SU, SDep(Last, SDep::Artificial));
-      Last = &SU;
-    }
-  }
+  void apply(ScheduleDAGInstrs *DAG) override;
 };
 } // namespace
+
+/// Whether MI becomes an SFPU instruction or has SFPU registers.
+static bool usesSFPU(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  return RISCVSFPU::getBaseInstr(MI.getOpcode()) ||
+         any_of(MI.operands(), [&](const MachineOperand &MO) {
+           return isVirtualSFPUReg(MO, MRI) ||
+                  (MO.isReg() && RISCV::SFPRAnyRegClass.contains(MO.getReg()));
+         });
+}
+
+void SFPUOrderMutation::apply(ScheduleDAGInstrs *DAG) {
+  SUnit *Last = nullptr;
+  for (SUnit &SU : DAG->SUnits) {
+    const MachineInstr &MI = *SU.getInstr();
+    if (!usesSFPU(MI, DAG->MRI))
+      continue;
+    if (Last)
+      DAG->addEdge(&SU, SDep(Last, SDep::Artificial));
+    Last = &SU;
+  }
+}
 
 std::unique_ptr<ScheduleDAGMutation> RISCVSFPU::createOrderDAGMutation() {
   return std::make_unique<SFPUOrderMutation>();
@@ -619,6 +646,17 @@ void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
     eraseConstant(Reg);
 }
 
+/// Whether MI can read ReadOnlyReg directly instead of the register in MO.
+static bool canUseReadOnlyReg(const MachineOperand &MO, Register ReadOnlyReg,
+                              const TargetInstrInfo &TII) {
+  const MachineInstr &MI = *MO.getParent();
+  if (!RISCVSFPU::getBaseInstr(MI.getOpcode()))
+    return false;
+  const TargetRegisterClass *RC =
+      TII.getRegClass(MI.getDesc(), MO.getOperandNo());
+  return RC && RC->contains(ReadOnlyReg);
+}
+
 /// Use L8 to L11 for the constants they hold. Instruction selection does the
 /// same, but only if the use is in the same basic block.
 bool RISCVSFPUConstants::useConstantRegs(MachineFunction &MF) {
@@ -634,12 +672,7 @@ bool RISCVSFPUConstants::useConstantRegs(MachineFunction &MF) {
       Register Reg = MI.getOperand(0).getReg();
       for (MachineOperand &MO :
            make_early_inc_range(MRI->use_nodbg_operands(Reg))) {
-        MachineInstr &Use = *MO.getParent();
-        if (!RISCVSFPU::getBaseInstr(Use.getOpcode()))
-          continue;
-        const TargetRegisterClass *RC =
-            TII->getRegClass(Use.getDesc(), MO.getOperandNo());
-        if (!RC || !RC->contains(ConstantReg))
+        if (!canUseReadOnlyReg(MO, ConstantReg, *TII))
           continue;
         MO.setReg(ConstantReg);
         MO.setIsKill(false);

@@ -14905,9 +14905,10 @@ static SDValue lowerTensixPush(SDValue Op, SelectionDAG &DAG,
   }
 
   // Anything else is stored to the instruction buffer, which means the same.
-  SDValue Addr =
-      DAG.getConstant(Subtarget.getTensixInstrBufAddress(), DL, MVT::i32);
-  return DAG.getStore(Chain, DL, Word, Addr, MachinePointerInfo(), Align(4),
+  // SFPU instructions with an immediate that is only known at run time are
+  // stored there too, see RISCVAsmPrinter::emitSFPURunTimeImm.
+  return DAG.getStore(Chain, DL, Word, RISCVSFPU::getInstrBuf(DL, DAG),
+                      MachinePointerInfo(), Align(4),
                       MachineMemOperand::MOVolatile | MOTensixPush);
 }
 
@@ -29503,6 +29504,9 @@ RISCVTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
 
 void RISCVTargetLowering::AdjustInstrPostInstrSelection(MachineInstr &MI,
                                                         SDNode *Node) const {
+  if (Subtarget.hasVendorXTTTensixBH())
+    adjustSFPUInstr(MI);
+
   if (Subtarget.fixSiFiveMAL9174()) {
     const RISCVVPseudosTable::PseudoInfo *RVV =
         RISCVVPseudosTable::getPseudoInfo(MI.getOpcode());

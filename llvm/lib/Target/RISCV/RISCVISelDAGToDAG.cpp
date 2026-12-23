@@ -1193,6 +1193,9 @@ void RISCVDAGToDAGISel::Select(SDNode *Node) {
 
   bool HasBitTest = Subtarget->hasBEXTILike();
 
+  if (Subtarget->hasVendorXTTTensixBH() && trySelectSFPU(Node))
+    return;
+
   switch (Opcode) {
   case ISD::Constant: {
     assert(VT == Subtarget->getXLenVT() && "Unexpected VT!");
@@ -5319,7 +5322,7 @@ bool RISCVDAGToDAGISel::doPeepholeNoRegPassThru() {
     const unsigned Opc = N->getMachineOpcode();
     if ((!RISCVVPseudosTable::getPseudoInfo(Opc) ||
          !RISCVII::isFirstDefTiedToFirstUse(TII->get(Opc))) &&
-        !RISCVSFPU::hasPassthru(Opc, *TII))
+        !RISCVSFPU::hasPassthru(Opc))
       continue;
     if (!isImplicitDef(N->getOperand(0)))
       continue;

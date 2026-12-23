@@ -56,7 +56,7 @@ define void @larger(ptr %p) {
 }
 
 ; Modifier 3 is in the range of the operand, but doesn't exist.
-; CHECK: error: {{.*}}in function immediate void (): invalid immediate operand of an SFPU intrinsic
+; CHECK: error: {{.*}}in function immediate void (): invalid modifier of an SFPU intrinsic
 define void @immediate() {
   %a = call <32 x i32> @llvm.riscv.tt.sfp.loadi(i32 3, i32 0)
   call void @llvm.riscv.tt.sfp.store(<32 x i32> %a, i32 4, i32 7, i32 0)

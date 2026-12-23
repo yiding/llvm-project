@@ -552,6 +552,7 @@ private:
   // Tensix SFPU, in RISCVSFPUISel.cpp.
   void addSFPUOperationActions();
   SDValue lowerSFPUIntrinsic(SDValue Op, SelectionDAG &DAG) const;
+  void adjustSFPUInstr(MachineInstr &MI) const;
   SDValue lowerSFPUOperation(SDValue Op, SelectionDAG &DAG) const;
   bool diagnoseSFPUCallValues(ArrayRef<ISD::InputArg> Ins,
                               ArrayRef<ISD::OutputArg> Outs, const SDLoc &DL,
