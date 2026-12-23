@@ -263,6 +263,17 @@ void codegen::setFunctionAttributes(Function &F, StringRef CPU,
   AttributeList Attrs = F.getAttributes();
   AttrBuilder NewAttrs(Ctx);
 
+  if (Opts.override_target_attributes) {
+    if (CPU.empty())
+      reportFatalUsageError("-override-target-attributes requires -mcpu and a "
+                            "module with a known target");
+    // What is not on the command line is left to the new CPU's defaults. The
+    // old features and tuning would not suit it.
+    for (StringRef Name : {"target-cpu", "tune-cpu", "target-features"})
+      F.removeFnAttr(Name);
+    Attrs = F.getAttributes();
+  }
+
   if (!CPU.empty() && !F.hasFnAttribute("target-cpu"))
     NewAttrs.addAttribute("target-cpu", CPU);
   if (!TuneCPU.empty() && !F.hasFnAttribute("tune-cpu"))

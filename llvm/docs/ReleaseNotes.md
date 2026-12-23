@@ -658,6 +658,10 @@ Makes programs 10x faster by doing Special New Thing.
   new `llvm::runCodeGenPipeline()`.
   This is also covered by the `LLVM_PLUGIN_API_VERSION` bump to 3.
 
+* `opt` and `llc` accept `-override-target-attributes`, which makes `-mcpu`,
+  `-mtune` and `-mattr` replace the corresponding attributes of functions instead
+  of only adding to them.
+
 * llvm-offload-binary can now compress packaged binaries using zstd or zlib.
 
 * llvm-mca no longer defaults -mcpu to "native"

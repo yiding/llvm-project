@@ -88,6 +88,21 @@ llvm-as < /dev/null | llc -march=xyz -mtune=help
 ```
 :::
 
+:::{option} -override-target-attributes
+Make {option}`-mcpu`, {option}`-mtune` and {option}`-mattr` replace the
+`target-cpu`, `tune-cpu` and `target-features` attributes of all functions.
+Without this option they only apply to functions which do not have these
+attributes, and features are added to those of the function. It requires
+{option}`-mcpu`. An attribute whose option is not given is removed. {program}`opt`
+has the same option, and the attributes it writes are used by all later tools,
+including {program}`clang` and link-time optimization.
+
+This is for IR from the compiler of another language, which may have had to name
+a different CPU because its own LLVM does not know the intended one. The caller
+must make sure that the new CPU has the features the code relies on, such as
+those used in inline assembly or by target intrinsics.
+:::
+
 :::{option} -filetype=<output file type>
 Specify what kind of output `llc` should generated. Options are: `asm`
 for textual assembly ( `'.s'`), `obj` for native object files (`'.o'`)

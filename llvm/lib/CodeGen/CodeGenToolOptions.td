@@ -86,6 +86,8 @@ defm : BoolField<"mxcoff-roptr", "false",
   "When set to true, const objects with relocatable address values are put into the RO data section">;
 defm : BoolField<"nozero-initialized-in-bss", "false",
   "Don't place zero-initialized symbols into bss section">;
+defm : BoolField<"override-target-attributes", "false",
+  "Make -mcpu, -mtune and -mattr replace the CPU, tuning CPU and features which functions specify, instead of only adding to them. Requires -mcpu">;
 defm : BoolField<"partition-static-data-sections", "false",
   "Partition data sections using profile information">;
 defm : OptionalEnumField<"relocation-model", "Reloc::Model",
