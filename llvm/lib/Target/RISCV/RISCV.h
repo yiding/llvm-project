@@ -211,6 +211,21 @@ public:
 FunctionPass *createRISCVSFPUConstantsLegacyPass();
 void initializeRISCVSFPUConstantsLegacyPass(PassRegistry &);
 
+/// Inserts sfpnop between SFPU instructions that the hardware doesn't keep
+/// apart by itself.
+class RISCVSFPUHazardsPass
+    : public RequiredPassInfoMixin<RISCVSFPUHazardsPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF,
+                        MachineFunctionAnalysisManager &MFAM);
+
+  MachineFunctionProperties getRequiredProperties() const {
+    return MachineFunctionProperties().setNoVRegs();
+  }
+};
+FunctionPass *createRISCVSFPUHazardsLegacyPass();
+void initializeRISCVSFPUHazardsLegacyPass(PassRegistry &);
+
 FunctionPass *createRISCVInsertVSETVLILegacyPass();
 void initializeRISCVInsertVSETVLILegacyPass(PassRegistry &);
 extern char &RISCVInsertVSETVLILegacyID;

@@ -14908,7 +14908,7 @@ static SDValue lowerTensixPush(SDValue Op, SelectionDAG &DAG,
   SDValue Addr =
       DAG.getConstant(Subtarget.getTensixInstrBufAddress(), DL, MVT::i32);
   return DAG.getStore(Chain, DL, Word, Addr, MachinePointerInfo(), Align(4),
-                      MachineMemOperand::MOVolatile);
+                      MachineMemOperand::MOVolatile | MOTensixPush);
 }
 
 SDValue RISCVTargetLowering::LowerINTRINSIC_VOID(SDValue Op,

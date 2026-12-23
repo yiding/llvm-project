@@ -5407,7 +5407,8 @@ ArrayRef<std::pair<MachineMemOperand::Flags, const char *>>
 RISCVInstrInfo::getSerializableMachineMemOperandTargetFlags() const {
   static const std::pair<MachineMemOperand::Flags, const char *> TargetFlags[] =
       {{MONontemporalBit0, "riscv-nontemporal-domain-bit-0"},
-       {MONontemporalBit1, "riscv-nontemporal-domain-bit-1"}};
+       {MONontemporalBit1, "riscv-nontemporal-domain-bit-1"},
+       {MOTensixPush, "riscv-tensix-push"}};
   return ArrayRef(TargetFlags);
 }
 

@@ -12,7 +12,7 @@ define void @into_output() nounwind {
 ; CHECK-NEXT:    sfpload L2, 4, 0, 7
 ; CHECK-NEXT:    sfpmad L2, L1, L2, L1, 0
 ; CHECK-NEXT:    sfpadd L2, L1, L2, 0
-; CHECK-NEXT:    sfpand L0, L2, L0, 1
+; CHECK-NEXT:    sfpand L0, L0, L2, 1
 ; CHECK-NEXT:    sfpiadd L0, L2, 5, 5
 ; CHECK-NEXT:    sfpstore L0, 0, 4, 7
 ; CHECK-NEXT:    ret

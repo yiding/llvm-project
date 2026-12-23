@@ -90,6 +90,7 @@ class SFPUInst<bits<8> opcode, dag outs, dag ins, string opcodestr,
                string argstr>
     : RVInst<outs, ins, opcodestr, argstr, [], InstFormatOther>,
       Sched<[WriteSTW]> {
+  Instruction Instr = !cast<Instruction>(NAME); // Used as a key.
   // The instruction as the coprocessor sees it.
   bits<32> Word;
   let Word{31-24} = opcode;
@@ -104,6 +105,14 @@ class SFPUInst<bits<8> opcode, dag outs, dag ins, string opcodestr,
   let hasSideEffects = 1;
   let mayLoad = 0;
   let mayStore = 1;
+}
+
+def SFPUBaseInstrsTable : GenericTable {
+  let FilterClass = "SFPUInst";
+  let CppTypeName = "SFPUBaseInstr";
+  let Fields = ["Instr"];
+  let PrimaryKey = ["Instr"];
+  let PrimaryKeyName = "getSFPUBaseInstr";
 }
 
 // No operands.

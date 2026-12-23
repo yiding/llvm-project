@@ -1,0 +1,1200 @@
+# RUN: llc -mtriple=riscv32 -mattr=+xtttensixbh -run-pass=riscv-sfpu-hazards -o - %s \
+# RUN:   | FileCheck %s
+# RUN: llc -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-sfpu-hazards -o - %s \
+# RUN:   | FileCheck %s
+
+# Some instructions write their result a cycle late. The hardware stalls the
+# next instruction if it reads that, but it misses some reads. An SFPNOP is
+# inserted for these, and only for these. The same is true if the next
+# instruction doesn't reliably see what SFPCONFIG has changed.
+
+---
+# All instructions that write a cycle late.
+name: late_writers
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: late_writers
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPADD $lreg2, $lreg3, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPADD $lreg2, $lreg3, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPMUL $lreg2, $lreg3, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMUL $lreg2, $lreg3, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPMUL24 $lreg2, $lreg3, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMUL24 $lreg2, $lreg3, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPMULI $lreg1, 5, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMULI $lreg1, 5, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPADDI $lreg1, 5, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPADDI $lreg1, 5, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPLUT 4
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLUT 4
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPLUTFP32 2
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 2
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# These are ready for the next instruction.
+name: other_writers
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: other_writers
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMOV $lreg2, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMOV $lreg2, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPLOADI 5, 2
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLOADI 5, 2
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPLOAD 0, 0, 7
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLOAD 0, 0, 7
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPSTOCHRND $lreg2, $lreg3, 0, 0, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSTOCHRND $lreg2, $lreg3, 0, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPSHFT2 $lreg2, 0, 3
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT2 $lreg2, 0, 3
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# The hardware only checks VD and VC, so it misses VB. The inputs are swapped
+# if that is enough.
+name: and_or
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: and_or
+    ; CHECK:       bb.0:
+    ; VB is swapped with VC.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPAND $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPAND $lreg3, $lreg1, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPOR $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPOR $lreg3, $lreg1, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPAND $lreg3, $lreg1, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPAND $lreg3, $lreg1, 1
+    ; VD is also VB.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPAND $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPAND $lreg1, $lreg3, 1
+    ; This reads VD instead of VB.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPOR $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPOR $lreg3, $lreg4, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: arecip
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: arecip
+    ; CHECK:       bb.0:
+    ; VB can't be given for sfparecip, but is L0.
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPARECIP $lreg3, 1
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPARECIP $lreg3, 1
+
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPARECIP $lreg3, 0
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPARECIP $lreg3, 0
+
+    $lreg3 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPARECIP $lreg3, 1
+    ; CHECK-NEXT:  $lreg3 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPARECIP $lreg3, 1
+
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg0 = SFPARECIP $lreg3, 1
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg0 = SFPARECIP $lreg3, 1
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# VD is missed.
+name: iadd
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: iadd
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPIADD $lreg1, $lreg3, 0, 4
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPIADD $lreg1, $lreg3, 0, 4
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPIADD $lreg5, $lreg1, 0, 4
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPIADD $lreg5, $lreg1, 0, 4
+    ; With an immediate, VD isn't read.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPIADD $lreg1, $lreg3, 5, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPIADD $lreg1, $lreg3, 5, 5
+    ; The hardware stalls because of VC.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPIADD $lreg1, $lreg1, 0, 4
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPIADD $lreg1, $lreg1, 0, 4
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: shft
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: shft
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT $lreg1, $lreg3, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT $lreg1, $lreg3, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT $lreg1, $lreg3, 3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT $lreg1, $lreg3, 3, 1
+    ; Not even VC is seen if there is an immediate.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT $lreg1, $lreg1, 3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT $lreg1, $lreg1, 3, 1
+    ; VC is shifted, not VD.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT $lreg1, $lreg3, 3, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT $lreg1, $lreg3, 3, 5
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT $lreg5, $lreg1, 3, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT $lreg5, $lreg1, 3, 5
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: setexp
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: setexp
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg3, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg3, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg3, 5, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg3, 5, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSETEXP $lreg5, $lreg1, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSETEXP $lreg5, $lreg1, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: setman
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: setman
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETMAN $lreg1, $lreg3, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETMAN $lreg1, $lreg3, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETMAN $lreg1, $lreg3, 5, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETMAN $lreg1, $lreg3, 5, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSETMAN $lreg5, $lreg1, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSETMAN $lreg5, $lreg1, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: setsgn
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: setsgn
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETSGN $lreg1, $lreg3, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETSGN $lreg1, $lreg3, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSETSGN $lreg1, $lreg3, 5, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETSGN $lreg1, $lreg3, 5, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSETSGN $lreg5, $lreg1, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSETSGN $lreg5, $lreg1, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# L0 is read if the value isn't an immediate, and always for a template.
+name: config
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: config
+    ; CHECK:       bb.0:
+
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPCONFIG 12, 0, 0
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPCONFIG 12, 0, 0
+
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPCONFIG 12, 0, 1
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPCONFIG 12, 0, 1
+
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPCONFIG 3, 0, 1
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPCONFIG 3, 0, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPCONFIG 12, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPCONFIG 12, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# Only a plain swap (0) has no comparison.
+name: swap
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: swap
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg3, $lreg1 = SFPSWAP $lreg3, $lreg1, 9
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg3, $lreg1 = SFPSWAP $lreg3, $lreg1, 9
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5, $lreg3 = SFPSWAP $lreg5, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5, $lreg3 = SFPSWAP $lreg5, $lreg3, 1
+    ; The hardware waits after sfpswap by itself.
+    $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+    ; CHECK-NEXT:  $lreg1, $lreg3 = SFPSWAP $lreg1, $lreg3, 1
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: shft2
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: shft2
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg1, 0, 3
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg1, 0, 3
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg1, 0, 4
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg1, 0, 4
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg5, 0, 2
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg5, 0, 2
+
+    $lreg4 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg4, 0, 2
+    ; CHECK-NEXT:  $lreg4 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg4, 0, 2
+    ; This mode overwrites L0 without reading it.
+    $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg4, 0, 2
+    ; CHECK-NEXT:  $lreg0 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg4, 0, 2
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg5, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg5, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg5, 0, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg5, 0, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT2 $lreg5, 0, 3
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT2 $lreg5, 0, 3
+    ; A shift of the bits of VB, which is the lowest digit of the immediate.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg3, 1, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg3, 1, 5
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg1, 3, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg1, 3, 5
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPSHFT2 $lreg3, 1, 5
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPSHFT2 $lreg3, 1, 5
+    ; A reserved modifier that is executed as 5.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg3, 1, 9
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg3, 1, 9
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# The other half of the register has to be kept.
+name: half_writes
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: half_writes
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOADI 5, 8
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPLOADI 5, 8
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOADI 5, 10
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPLOADI 5, 10
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOADI 5, 2
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLOADI 5, 2
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPLOADI 5, 10
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPLOADI 5, 10
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOAD 0, 14, 7
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPLOAD 0, 14, 7
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOAD 0, 15, 7
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPLOAD 0, 15, 7
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLOAD 0, 4, 7
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLOAD 0, 4, 7
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPLOADMACRO 0, $lreg1, 0, 14, 7
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 14, 7
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+name: sfploadmacro
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: sfploadmacro
+    ; CHECK:       bb.0:
+    ; Address counters can change L1 to L5.
+    $lreg5 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPLOADMACRO 0, $lreg1, 0, 15, 7
+    ; CHECK-NEXT:  $lreg5 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 15, 7
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# Bit 3 of the modifier takes the number of the destination from L7.
+name: indirect
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: indirect
+    ; CHECK:       bb.0:
+    ; The hardware knows that this could write any register, but not that L5 is read.
+    SFPCOMPC
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+
+    SFPCOMPC
+    $lreg1 = SFPMULI $lreg1, 0, 8
+    $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPMULI $lreg1, 0, 8
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+
+    SFPCOMPC
+    $lreg1 = SFPLUT 8
+    $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPLUT 8
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT $lreg5, $lreg0, 3, 1
+    ; It sees that L6 is read, and stalls until L5 is ready too.
+    SFPCOMPC
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    $lreg5 = SFPIADD $lreg5, $lreg6, 0, 4
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    ; CHECK-NEXT:  $lreg5 = SFPIADD $lreg5, $lreg6, 0, 4
+    ; It isn't documented whether it sees that L7 is read.
+    SFPCOMPC
+    $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+
+    SFPCOMPC
+    $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPMAD $lreg7, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg7, $lreg3, $lreg4, 0
+    ; With bit 2, VA can be any register.
+    SFPCOMPC
+    $lreg5 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 4
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg5 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 4
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# The hardware doesn't know that this has an indirect destination, as it checks
+# a copy of the modifier that is always 0 here.
+name: lutfp32
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: lutfp32
+    ; CHECK:       bb.0:
+
+    SFPCOMPC
+    $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLUTFP32 10
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 10
+
+    SFPCOMPC
+    $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLUTFP32 2
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 2
+
+    SFPCOMPC
+    $lreg6 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPLUTFP32 10
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg6 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 10
+    ; This could read what it wrote.
+    SFPCOMPC
+    $lreg1 = SFPLUTFP32 10
+    $lreg2 = SFPMOV $lreg5, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 10
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg2 = SFPMOV $lreg5, 0
+    ; But the hardware stalls if VD is read too.
+    SFPCOMPC
+    $lreg1 = SFPLUTFP32 10
+    $lreg2 = SFPADD $lreg1, $lreg5, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 10
+    ; CHECK-NEXT:  $lreg2 = SFPADD $lreg1, $lreg5, 0
+
+    SFPCOMPC
+    $lreg1 = SFPLUTFP32 2
+    $lreg2 = SFPMOV $lreg5, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  $lreg1 = SFPLUTFP32 2
+    ; CHECK-NEXT:  $lreg2 = SFPMOV $lreg5, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# Bit 1 of register 15 makes instructions with a VD of 12 or more a template
+# or not. The next instruction doesn't reliably see a change.
+name: backdoor
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: backdoor
+    ; CHECK:       bb.0:
+
+    SFPCONFIG 15, 2, 1
+    $lreg13 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 2, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg13 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+
+    SFPCONFIG 15, 0, 0
+    $lreg12 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg12 = SFPMOV $lreg3, 0
+
+    SFPCONFIG 15, 2, 1
+    $lreg1 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 2, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMOV $lreg3, 0
+    ; This or doesn't change the bit.
+    SFPCONFIG 15, 1, 3
+    $lreg13 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 1, 3
+    ; CHECK-NEXT:  $lreg13 = SFPMOV $lreg3, 0
+
+    SFPCONFIG 15, 2, 3
+    $lreg13 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 2, 3
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg13 = SFPMOV $lreg3, 0
+    ; And with one doesn't either.
+    SFPCONFIG 15, 2, 5
+    $lreg13 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 2, 5
+    ; CHECK-NEXT:  $lreg13 = SFPMOV $lreg3, 0
+
+    SFPCONFIG 15, 0, 5
+    $lreg13 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 15, 0, 5
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg13 = SFPMOV $lreg3, 0
+
+    SFPCONFIG 14, 2, 1
+    $lreg13 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCONFIG 14, 2, 1
+    ; CHECK-NEXT:  $lreg13 = SFPMOV $lreg3, 0
+
+    SFPCONFIG 15, 2, 1
+    SFPCONFIG 13, 0, 1
+    ; CHECK-NEXT:  SFPCONFIG 15, 2, 1
+    ; CHECK-NEXT:  SFPCONFIG 13, 0, 1
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# SFPLOADMACRO doesn't reliably see a change of a template (0 to 3), a sequence
+# (4 to 7) or the miscellaneous settings (8) by the instruction before.
+name: macro_config
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: macro_config
+    ; CHECK:       bb.0:
+
+    SFPCOMPC
+    SFPCONFIG 0, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 0, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 3, 0, 1
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 3, 0, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 4, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 7, 0, 1
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 7, 0, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 0, 1
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; It doesn't depend on what SFPCONFIG writes elsewhere.
+    SFPCOMPC
+    SFPCONFIG 9, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 9, 0, 0
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 11, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 11, 0, 0
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 12, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 12, 0, 0
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 15, 0, 0
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 15, 0, 0
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; Something else is in between.
+    SFPCOMPC
+    SFPCONFIG 4, 0, 0
+    SFPNOP
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 4, 0, 0
+    SFPCONFIG 11, 0, 1
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 0
+    ; CHECK-NEXT:  SFPCONFIG 11, 0, 1
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; Only the last one matters.
+    SFPCOMPC
+    SFPCONFIG 4, 0, 0
+    SFPCONFIG 8, 0, 1
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 0
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; An earlier SFPLOADMACRO has already read its configuration.
+    SFPCOMPC
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    SFPCONFIG 4, 0, 1
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 1
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# The miscellaneous settings have 12 bits. These don't change them.
+name: macro_config_unchanged
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: macro_config_unchanged
+    ; CHECK:       bb.0:
+
+    SFPCOMPC
+    SFPCONFIG 8, 0, 3
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 3
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 61440, 3
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 61440, 3
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 4095, 5
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 4095, 5
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 65535, 5
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 65535, 5
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 0, 7
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 7
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; These do.
+    SFPCOMPC
+    SFPCONFIG 8, 2048, 3
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 2048, 3
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 2047, 5
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 2047, 5
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 8, 1, 7
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 1, 7
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; The value is in L0.
+    SFPCOMPC
+    SFPCONFIG 8, 0, 2
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 2
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; There are no such modes for a sequence.
+    SFPCOMPC
+    SFPCONFIG 4, 0, 3
+    SFPLOADMACRO 0, $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 3
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPLOADMACRO 0, $lreg1, 0, 0, 7
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# An instruction with a VD of 12 or more is also stored in a template, and could be
+# before or after the store by SFPCONFIG.
+name: template
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: template
+    ; CHECK:       bb.0:
+
+    SFPCOMPC
+    SFPCONFIG 0, 0, 0
+    $lreg13 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 0, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg13 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+
+    SFPCOMPC
+    SFPCONFIG 3, 0, 0
+    $lreg12 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 3, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg12 = SFPMOV $lreg3, 0
+
+    SFPCOMPC
+    SFPCONFIG 1, 0, 0
+    $lreg15 = SFPLOADI 5, 2
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 1, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg15 = SFPLOADI 5, 2
+
+    SFPCOMPC
+    SFPCONFIG 2, 0, 0
+    SFPSTORE $lreg12, 0, 0, 7
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 2, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  SFPSTORE $lreg12, 0, 0, 7
+
+    SFPCOMPC
+    SFPCONFIG 0, 0, 0
+    $lreg11 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 0, 0, 0
+    ; CHECK-NEXT:  $lreg11 = SFPMOV $lreg3, 0
+
+    SFPCOMPC
+    SFPCONFIG 4, 0, 0
+    $lreg12 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 4, 0, 0
+    ; CHECK-NEXT:  $lreg12 = SFPMOV $lreg3, 0
+
+    SFPCOMPC
+    SFPCONFIG 8, 0, 0
+    $lreg12 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 8, 0, 0
+    ; CHECK-NEXT:  $lreg12 = SFPMOV $lreg3, 0
+
+    SFPCOMPC
+    SFPCONFIG 0, 0, 0
+    SFPCONFIG 12, 0, 1
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 0, 0, 0
+    ; CHECK-NEXT:  SFPCONFIG 12, 0, 1
+
+    SFPCOMPC
+    SFPCONFIG 0, 0, 0
+    SFPNOP
+    $lreg12 = SFPMOV $lreg3, 0
+    ; CHECK-NEXT:  SFPCOMPC
+    ; CHECK-NEXT:  SFPCONFIG 0, 0, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg12 = SFPMOV $lreg3, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# All reads of the other instructions are seen.
+name: seen_reads
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: seen_reads
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPSTORE $lreg1, 0, 0, 7
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPSTORE $lreg1, 0, 0, 7
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPMAD $lreg1, $lreg3, $lreg3, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPMAD $lreg1, $lreg3, $lreg3, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPMUL $lreg3, $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPMUL $lreg3, $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPADD $lreg3, $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPADD $lreg3, $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPMULI $lreg1, 5, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMULI $lreg1, 5, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPADDI $lreg1, 5, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPADDI $lreg1, 5, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPLUT 4
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPLUT 4
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPLUTFP32 2
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPLUTFP32 2
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg1 = SFPXOR $lreg1, $lreg3
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg1 = SFPXOR $lreg1, $lreg3
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPLE $lreg1, $lreg3, 0, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPLE $lreg1, $lreg3, 0, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPGT $lreg1, $lreg3, 0, 1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPGT $lreg1, $lreg3, 0, 1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPSETCC $lreg1, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPSETCC $lreg1, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPMOV $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPMOV $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPABS $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPABS $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPNOT $lreg1
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPNOT $lreg1
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPLZ $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPLZ $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPEXEXP $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPEXEXP $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPEXMAN $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPEXMAN $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPDIVP2 $lreg1, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPDIVP2 $lreg1, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPCAST $lreg1, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPCAST $lreg1, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSTOCHRND $lreg1, $lreg3, 0, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSTOCHRND $lreg1, $lreg3, 0, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPTRANSP
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPTRANSP
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...
+---
+# What is between the two.
+name: between
+tracksRegLiveness: false
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: between
+    ; CHECK:       bb.0:
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPNOP
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    SFPPUSHC 0
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPPUSHC 0
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; RISC-V instructions don't help.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $x10 = ADDI $x10, 1
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $x10 = ADDI $x10, 1
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; The documentation doesn't promise that those for other units do (ttincrwc).
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    TT_TTINSN 939524096
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  TT_TTINSN 939524096
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+
+    PseudoRET
+    ; CHECK-NEXT:  PseudoRET
+...

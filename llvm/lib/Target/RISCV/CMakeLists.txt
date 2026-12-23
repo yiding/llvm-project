@@ -77,6 +77,7 @@ add_llvm_target(RISCVCodeGen
   RISCVRedundantCopyElimination.cpp
   RISCVRegisterInfo.cpp
   RISCVSFPU.cpp
+  RISCVSFPUHazards.cpp
   RISCVSFPUISel.cpp
   RISCVSelectionDAGInfo.cpp
   RISCVSubtarget.cpp

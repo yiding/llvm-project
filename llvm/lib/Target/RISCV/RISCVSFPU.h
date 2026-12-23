@@ -46,6 +46,9 @@ bool isSFPURegClass(const TargetRegisterClass *RC);
 /// encoded as, or 0 if it isn't an SFPU pseudo-instruction.
 unsigned getBaseInstr(unsigned Opcode);
 
+/// Whether Opcode is an SFPU instruction itself, not a pseudo-instruction.
+bool isBaseInstr(unsigned Opcode);
+
 /// Return the read-only register which holds the constant Value in all lanes,
 /// if there is one.
 Register getConstantReg(uint32_t Value);

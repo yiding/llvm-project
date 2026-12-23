@@ -26,9 +26,15 @@ struct SFPUPseudoInfo {
   uint16_t BaseInstr;
 };
 
+struct SFPUBaseInstr {
+  uint16_t Instr;
+};
+
 using namespace RISCV;
 #define GET_SFPUPseudosTable_DECL
 #define GET_SFPUPseudosTable_IMPL
+#define GET_SFPUBaseInstrsTable_DECL
+#define GET_SFPUBaseInstrsTable_IMPL
 #include "RISCVGenSearchableTables.inc"
 
 // Modifiers of sfploadi.
@@ -51,6 +57,10 @@ bool RISCVSFPU::isSFPURegClass(const TargetRegisterClass *RC) {
 unsigned RISCVSFPU::getBaseInstr(unsigned Opcode) {
   const SFPUPseudoInfo *Info = getSFPUPseudoInfo(Opcode);
   return Info ? Info->BaseInstr : 0;
+}
+
+bool RISCVSFPU::isBaseInstr(unsigned Opcode) {
+  return getSFPUBaseInstr(Opcode);
 }
 
 Register RISCVSFPU::getConstantReg(uint32_t Value) {

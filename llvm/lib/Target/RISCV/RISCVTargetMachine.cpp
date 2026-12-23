@@ -75,6 +75,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVVMV0EliminationLegacyPass(*PR);
   initializeRISCVInsertVSETVLILegacyPass(*PR);
   initializeRISCVSFPUConstantsLegacyPass(*PR);
+  initializeRISCVSFPUHazardsLegacyPass(*PR);
   initializeRISCVInsertReadWriteCSRLegacyPass(*PR);
   initializeRISCVInsertWriteVXRMLegacyPass(*PR);
   initializeRISCVLandingPadSetupLegacyPass(*PR);
@@ -551,6 +552,10 @@ void RISCVPassConfig::addPreEmitPass2() {
     // ensuring return instruction is detected correctly.
     addPass(createRISCVPushPopOptLegacyPass());
   }
+  // Nothing after this may insert, remove or reorder instructions for the SFPU.
+  // It is before the last expansion of pseudo-instructions, as it can't see what
+  // a word that is computed at run time does after its expansion.
+  addPass(createRISCVSFPUHazardsLegacyPass());
   addPass(createRISCVExpandPseudoPreEmitLegacyPass());
 
   // Add QC Relaxation Markers as late as possible, and only for RV32

@@ -137,6 +137,7 @@
 ; CHECK-NEXT:     stack-frame-layout
 ; CHECK-NEXT:     riscv-move-merge
 ; CHECK-NEXT:     riscv-push-pop-opt
+; CHECK-NEXT:     riscv-sfpu-hazards
 ; CHECK-NEXT:     riscv-expand-pseudo-pre-emit
 ; RV32-NEXT:     riscv-qc-relax-marking
 ; CHECK-NEXT:     riscv-expand-pseudo-atomics

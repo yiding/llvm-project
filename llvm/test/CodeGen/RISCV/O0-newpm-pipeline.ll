@@ -68,6 +68,7 @@
 ; CHECK-NEXT:     machine-sanmd
 ; CHECK-NEXT:     cfi-fixup
 ; CHECK-NEXT:     stack-frame-layout
+; CHECK-NEXT:     riscv-sfpu-hazards
 ; CHECK-NEXT:     riscv-expand-pseudo-pre-emit
 ; CHECK-NEXT:     riscv-expand-pseudo-atomics
 ; CHECK-NEXT:     unpack-mi-bundles

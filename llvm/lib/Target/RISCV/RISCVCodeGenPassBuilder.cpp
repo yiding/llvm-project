@@ -301,6 +301,10 @@ void RISCVCodeGenPassBuilder::addPreEmitPass2(PassManagerWrapper &PMW) {
     // ensuring return instruction is detected correctly.
     addMachineFunctionPass(RISCVPushPopOptPass(), PMW);
   }
+  // Nothing after this may insert, remove or reorder instructions for the SFPU.
+  // It is before the last expansion of pseudo-instructions, as it can't see what
+  // a word that is computed at run time does after its expansion.
+  addMachineFunctionPass(RISCVSFPUHazardsPass(), PMW);
   addMachineFunctionPass(RISCVExpandPseudoPreEmitPass(), PMW);
 
   // Add QC Relaxation Markers as late as possible, and only for RV32

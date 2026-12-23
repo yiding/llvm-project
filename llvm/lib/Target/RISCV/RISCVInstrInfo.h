@@ -49,6 +49,9 @@ static const MachineMemOperand::Flags MONontemporalBit0 =
     MachineMemOperand::MOTargetFlag1;
 static const MachineMemOperand::Flags MONontemporalBit1 =
     MachineMemOperand::MOTargetFlag2;
+/// A store that pushes an instruction to the Tensix coprocessor.
+static const MachineMemOperand::Flags MOTensixPush =
+    MachineMemOperand::MOTargetFlag3;
 
 namespace RISCVCC {
 
