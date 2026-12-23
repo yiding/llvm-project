@@ -318,6 +318,17 @@ public:
 FunctionPass *createRISCVCheckAtomicsLegacyPass();
 void initializeRISCVCheckAtomicsLegacyPass(PassRegistry &);
 
+/// Reports generic operations on SFPU values, which only intrinsics support.
+class RISCVCheckSFPUPass : public RequiredPassInfoMixin<RISCVCheckSFPUPass> {
+  const RISCVTargetMachine *TM;
+
+public:
+  RISCVCheckSFPUPass(const RISCVTargetMachine *TM) : TM(TM) {}
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM);
+};
+FunctionPass *createRISCVCheckSFPULegacyPass();
+void initializeRISCVCheckSFPULegacyPass(PassRegistry &);
+
 /// Maps external functions named __llvm_riscv_* to intrinsics. Calls which
 /// cannot be mapped yet are only errors if \p Final is true.
 class RISCVExternalIntrinsicsPass
