@@ -489,6 +489,10 @@ Makes programs 10x faster by doing Special New Thing.
   they implement.
 * Added the `llvm.riscv.tt.push` intrinsic, which pushes an instruction to the
   Tensix coprocessor of Tenstorrent Blackhole.
+* External functions with names such as `__llvm_riscv_tt_grevi` are turned into
+  calls of the intrinsic with that name. This is for languages whose compiler has
+  its own LLVM, which does not know the intrinsic. See "Calling Intrinsics as
+  External Functions" in the RISC-V target guide.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

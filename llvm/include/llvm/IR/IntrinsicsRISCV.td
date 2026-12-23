@@ -99,8 +99,8 @@ let TargetPrefix = "riscv" in {
 let TargetPrefix = "riscv" in
 def int_riscv_tt_grevi
     : DefaultAttrsIntrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
-                            [IntrNoMem, IntrSpeculatable,
-                             ImmArg<ArgIndex<1>>]>;
+                            [IntrNoMem, IntrSpeculatable, ImmArg<ArgIndex<1>>,
+                             Range<ArgIndex<1>, 0, 32>]>;
 
 //===----------------------------------------------------------------------===//
 // Tenstorrent XTTTensix<arch>

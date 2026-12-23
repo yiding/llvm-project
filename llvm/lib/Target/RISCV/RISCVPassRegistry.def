@@ -21,6 +21,19 @@ MODULE_PASS("riscv-asm-printer-end", RISCVAsmPrinterEndPass())
 MODULE_PASS("riscv-promote-constant", RISCVPromoteConstantPass(this))
 #undef MODULE_PASS
 
+#ifndef MODULE_PASS_WITH_PARAMS
+#define MODULE_PASS_WITH_PARAMS(NAME, CLASS, CREATE_PASS, PARSER, PARAMS)
+#endif
+MODULE_PASS_WITH_PARAMS(
+    "riscv-external-intrinsics", "RISCVExternalIntrinsicsPass",
+    [](bool Final) { return RISCVExternalIntrinsicsPass(Final); },
+    [](StringRef Params) {
+      return PassBuilder::parseSinglePassOption(Params, "final",
+                                                "riscv-external-intrinsics");
+    },
+    "final")
+#undef MODULE_PASS_WITH_PARAMS
+
 #ifndef FUNCTION_PASS
 #define FUNCTION_PASS(NAME, CREATE_PASS)
 #endif

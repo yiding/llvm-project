@@ -17,6 +17,8 @@
 ; CHECK-NEXT: pre-isel-intrinsic-lowering
 ; CHECK-NEXT: function
 ; CHECK-NEXT:   expand-ir-insts<O3>
+; CHECK-NEXT: riscv-external-intrinsics<final>
+; CHECK-NEXT: function
 ; CHECK-NEXT:   atomic-expand
 ; CHECK-NEXT:   riscv-zacas-abi-fix
 ; CHECK-NEXT:   loop-data-prefetch

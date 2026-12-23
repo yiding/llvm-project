@@ -48,6 +48,7 @@ add_llvm_target(RISCVCodeGen
   RISCVExpandPseudoPostRA.cpp
   RISCVExpandPseudoPreEmit.cpp
   RISCVExpandPseudoPreRA.cpp
+  RISCVExternalIntrinsics.cpp
   RISCVFoldMemOffset.cpp
   RISCVFrameLowering.cpp
   RISCVGatherScatterLowering.cpp

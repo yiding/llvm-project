@@ -295,6 +295,21 @@ createRISCVInstructionSelector(const RISCVTargetMachine &,
                                const RISCVRegisterBankInfo &);
 void initializeRISCVDAGToDAGISelLegacyPass(PassRegistry &);
 
+/// Maps external functions named __llvm_riscv_* to intrinsics. Calls which
+/// cannot be mapped yet are only errors if \p Final is true.
+class RISCVExternalIntrinsicsPass
+    : public RequiredPassInfoMixin<RISCVExternalIntrinsicsPass> {
+  bool Final;
+
+public:
+  explicit RISCVExternalIntrinsicsPass(bool Final = false) : Final(Final) {}
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
+  void printPipeline(raw_ostream &OS,
+                     function_ref<StringRef(StringRef)> MapClassName2PassName);
+};
+ModulePass *createRISCVExternalIntrinsicsLegacyPass();
+void initializeRISCVExternalIntrinsicsLegacyPass(PassRegistry &);
+
 class RISCVPostLegalizerCombinerPass
     : public RequiredPassInfoMixin<RISCVPostLegalizerCombinerPass> {
 public:

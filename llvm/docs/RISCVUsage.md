@@ -759,6 +759,55 @@ used by Tenstorrent's GCC. They differ from it in these ways:
   GCC would add to it are added by the `__builtin_rvtt_ttreplay` which has the
   same ID.
 
+## Calling Intrinsics as External Functions
+
+Compilers for other languages usually bring their own version of LLVM. If that
+does not know an intrinsic, it may reject the name. Such a language can declare
+an ordinary external function with a reserved name instead, and the RISC-V
+backend turns its calls into calls of the intrinsic.
+
+The name is two underscores followed by the full name of the intrinsic, which
+must start with `llvm.riscv.`. For languages where a name has to be an
+identifier, all dots can be replaced by underscores:
+
+```rust
+unsafe extern "C" {
+    // llvm.riscv.tt.grevi
+    safe fn __llvm_riscv_tt_grevi(x: u32, control: u32) -> u32;
+}
+```
+
+If the name has any dots, underscores in it are left as they are. An overloaded
+intrinsic needs the suffixes for its types, as in
+`__llvm_riscv_vadd_v32i32_v32i32_i32`. Types that contain a structure, array or
+target type are not supported there.
+
+Each parameter and the result have the type of the intrinsic's, or are passed in
+one of the ways in which C ABIs pass vectors and structures:
+
+- A parameter that is a pointer, where the intrinsic has none, points to the
+  argument in memory. Without an `align` attribute, only an alignment of one is
+  assumed, unless more is known about the pointer.
+- If the external function returns nothing and the intrinsic has a result, the
+  external function has an additional first parameter, which points to memory for
+  the result.
+- Another type of the same size, such as `i64` for `<2 x i32>`, is converted.
+
+This happens in the `riscv-external-intrinsics` pass at the start of the
+optimization pipelines, so inlining and other optimizations work as for any
+other call of the intrinsic. Memory which was only used for passing arguments is
+removed. The pass runs again after inlining, because an argument which has to be
+a constant may only be one then, and once more in code generation, so the
+optimizer is not required. In that last run, all remaining problems are reported
+as errors: a name which is not that of an intrinsic, a wrong signature, an
+argument which is not a constant or not in the range the intrinsic allows, or
+using the function other than by calling it. Most of them are found in the first
+run already if the optimizer is used. A function which passes its own parameter
+as a constant argument has to be gone by then, so with separate compilation or
+ThinLTO it must be internal.
+
+A function which has a body is not affected, whatever its name.
+
 ## Experimental C Intrinsics
 
 In some cases an extension is non-experimental but the C intrinsics for that

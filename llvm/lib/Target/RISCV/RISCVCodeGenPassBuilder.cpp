@@ -95,6 +95,8 @@ protected:
 } // namespace
 
 void RISCVCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
+  flushFPMsToMPM(PMW);
+  addModulePass(RISCVExternalIntrinsicsPass(/*Final=*/true), PMW);
   addFunctionPass(AtomicExpandPass(TM), PMW);
   addFunctionPass(RISCVZacasABIFixPass(&getTM()), PMW);
 
@@ -346,6 +348,17 @@ void RISCVTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
     if (Level != OptimizationLevel::O0)
       LPM.addPass(LoopIdiomVectorizePass(LoopIdiomVectorizeStyle::Predicated));
   });
+
+  // Map external names to intrinsics before anything else, and again after
+  // inlining, which may have turned arguments into constants.
+  auto AddExternalIntrinsics = [](ModulePassManager &MPM, auto...) {
+    MPM.addPass(RISCVExternalIntrinsicsPass());
+  };
+  PB.registerPipelineStartEPCallback(AddExternalIntrinsics);
+  PB.registerFullLinkTimeOptimizationEarlyEPCallback(AddExternalIntrinsics);
+  PB.registerThinLinkTimeOptimizationEarlyEPCallback(AddExternalIntrinsics);
+  PB.registerOptimizerEarlyEPCallback(AddExternalIntrinsics);
+  PB.registerFullLinkTimeOptimizationLastEPCallback(AddExternalIntrinsics);
 }
 
 Error RISCVTargetMachine::buildCodeGenPipeline(
