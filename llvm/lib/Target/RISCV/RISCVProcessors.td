@@ -788,7 +788,7 @@ def TENSTORRENT_ASCALON_XG : RISCVProcessorModel<"tt-ascalon-xg",
 // for those which can push instructions to the Tensix coprocessor.
 //
 // None of these have exceptions, so traps have to use ebreak. There is no lr/sc,
-// so atomics which are not a single load, store or AMO need __sync functions.
+// so atomics which are not a single load, store or AMO are errors.
 // The encoding space for C is used by Tensix instructions. GCC does not list
 // Zihintpause, but allows its builtin, which firmware uses.
 defvar TTBabyCommonFeatures = [FeatureStdExtI,
@@ -796,6 +796,7 @@ defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureStdExtZihintpause,
                                FeatureStdExtM,
                                FeatureForcedAtomics,
+                               FeatureNoAtomicLibcalls,
                                FeatureTrapWithEBreak];
 
 defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,

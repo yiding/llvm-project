@@ -495,6 +495,9 @@ Makes programs 10x faster by doing Special New Thing.
   External Functions" in the RISC-V target guide.
 * Added the `avoid-grevi` feature, which makes code for `XTTZbkb` run on
   Tenstorrent's simulator, where only some forms of `grevi` exist.
+* Atomic operations which need compare-and-swap are errors for `tt-bh` and
+  `tt-bh-tensix`, which have no correct way to implement it. The new
+  `no-atomic-libcalls` feature controls this.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

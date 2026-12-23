@@ -759,6 +759,28 @@ used by Tenstorrent's GCC. They differ from it in these ways:
   GCC would add to it are added by the `__builtin_rvtt_ttreplay` which has the
   same ID.
 
+## Atomics on Tenstorrent Baby Cores
+
+The `tt-bh` and `tt-bh-tensix` CPUs have `Zaamo`, but neither `Zalrsc` nor
+`Zacas`, and share memory with other cores and with the NoC. Compare-and-swap
+cannot be built from AMOs for more than two cores, except with a lock that
+everything which writes the memory would have to take. Therefore there is no
+correct library function for the operations that have no instruction, and these
+are errors instead of calls of `__sync_*` or `__atomic_*` functions:
+
+- compare-and-swap, `nand`, floating-point and other operations which need a
+  compare-and-swap loop
+- operations on bytes and halfwords, other than `and`, `or`, `xor`, and exchange
+  with zero or all ones, which use an AMO on the containing word
+- anything larger than a word, or misaligned
+
+A program which has its own functions that are correct for how it uses the memory,
+for instance because only one core accesses it, can call them by name, or turn
+the errors back into the usual calls with the `-no-atomic-libcalls` feature.
+
+AMOs only work on L1 memory. On a core's local data memory, which holds the stack
+and normally global variables, the core hangs. The compiler does not check this.
+
 ## Calling Intrinsics as External Functions
 
 Compilers for other languages usually bring their own version of LLVM. If that

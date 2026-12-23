@@ -2146,6 +2146,13 @@ def FeatureForcedAtomics : SubtargetFeature<
 def HasAtomicLdSt
     : Predicate<"Subtarget->hasStdExtZalrsc() || Subtarget->hasForcedAtomics()">;
 
+// For multi-core CPUs without lr/sc or compare-and-swap, where no implementation
+// of those functions would be correct. See RISCVCheckAtomics.cpp.
+def FeatureNoAtomicLibcalls : SubtargetFeature<
+    "no-atomic-libcalls", "HasNoAtomicLibcalls", "true",
+    "With forced-atomics, report an error for atomic operations which need a "
+    "__sync_* or __atomic_* function">;
+
 // The RISC-V Unprivileged Architecture - ISA Volume 1 (Version: 20250508)
 // [https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf]
 // in section 13.3. Eventual Success of Store-Conditional Instructions, defines

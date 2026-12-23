@@ -33,6 +33,7 @@
 ; CHECK-NEXT:       Expand IR instructions
 ; CHECK-NEXT:     RISC-V map external names to intrinsics
 ; CHECK-NEXT:     FunctionPass Manager
+; CHECK-NEXT:       RISC-V check atomics
 ; CHECK-NEXT:       Expand Atomic instructions
 ; CHECK-NEXT:       RISC-V Zacas ABI fix
 ; CHECK-NEXT:       Dominator Tree Construction

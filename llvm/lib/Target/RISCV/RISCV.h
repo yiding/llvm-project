@@ -295,6 +295,19 @@ createRISCVInstructionSelector(const RISCVTargetMachine &,
                                const RISCVRegisterBankInfo &);
 void initializeRISCVDAGToDAGISelLegacyPass(PassRegistry &);
 
+/// Reports atomic operations which need a library function, for subtargets
+/// where that cannot be implemented correctly.
+class RISCVCheckAtomicsPass
+    : public RequiredPassInfoMixin<RISCVCheckAtomicsPass> {
+  const RISCVTargetMachine *TM;
+
+public:
+  RISCVCheckAtomicsPass(const RISCVTargetMachine *TM) : TM(TM) {}
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM);
+};
+FunctionPass *createRISCVCheckAtomicsLegacyPass();
+void initializeRISCVCheckAtomicsLegacyPass(PassRegistry &);
+
 /// Maps external functions named __llvm_riscv_* to intrinsics. Calls which
 /// cannot be mapped yet are only errors if \p Final is true.
 class RISCVExternalIntrinsicsPass

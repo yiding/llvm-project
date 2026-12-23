@@ -97,6 +97,7 @@ protected:
 void RISCVCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
   flushFPMsToMPM(PMW);
   addModulePass(RISCVExternalIntrinsicsPass(/*Final=*/true), PMW);
+  addFunctionPass(RISCVCheckAtomicsPass(&getTM()), PMW);
   addFunctionPass(AtomicExpandPass(TM), PMW);
   addFunctionPass(RISCVZacasABIFixPass(&getTM()), PMW);
 
