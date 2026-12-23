@@ -487,6 +487,8 @@ Makes programs 10x faster by doing Special New Thing.
 * Added `-mcpu=tt-bh` and `-mcpu=tt-bh-tensix` for the "baby" RISC-V cores in
   Tenstorrent Blackhole, and the `XTTZbkb` and `XTTTensixBH` vendor extensions
   they implement.
+* Added the `llvm.riscv.tt.push` intrinsic, which pushes an instruction to the
+  Tensix coprocessor of Tenstorrent Blackhole.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

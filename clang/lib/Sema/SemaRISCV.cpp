@@ -621,6 +621,14 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
                << /* IsExtension */ true << TheCall->getSourceRange() << RF;
   }
 
+  // Tensix builtins are often given a parameter of the inline function that
+  // calls them, so a constant argument may not look like one yet.
+  auto CheckArgRangeIfConstant = [&](unsigned ArgNum, int Low, int High) {
+    const Expr *Arg = TheCall->getArg(ArgNum);
+    return !Arg->isValueDependent() && Arg->isIntegerConstantExpr(Context) &&
+           SemaRef.BuiltinConstantArgRange(TheCall, ArgNum, Low, High);
+  };
+
   // vmulh.vv, vmulh.vx, vmulhu.vv, vmulhu.vx, vmulhsu.vv, vmulhsu.vx,
   // vsmul.vv, vsmul.vx are not included for EEW=64 in Zve64*.
   switch (BuiltinID) {
@@ -980,6 +988,19 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
   // Check if byteselect is in [0, 3]
   case RISCV::BI__builtin_riscv_grevi_32:
     return SemaRef.BuiltinConstantArgRange(TheCall, 1, 0, 31);
+  case RISCV::BI__builtin_rvtt_ttinsn:
+    return SemaRef.BuiltinConstantArgRange(TheCall, 2, 0, 3) ||
+           SemaRef.BuiltinConstantArgRange(TheCall, 3, 0, 0xffff) ||
+           SemaRef.BuiltinConstantArgRange(TheCall, 4, 0, 0xffff);
+  case RISCV::BI__builtin_rvtt_ttreplay:
+    return CheckArgRangeIfConstant(1, 1, 32) ||
+           CheckArgRangeIfConstant(4, 0, 31) ||
+           CheckArgRangeIfConstant(5, 0, 1) || CheckArgRangeIfConstant(6, 0, 1);
+  case RISCV::BI__builtin_rvtt_ttincrwc:
+    return CheckArgRangeIfConstant(0, -32, 31) ||
+           CheckArgRangeIfConstant(1, -8, 7) ||
+           CheckArgRangeIfConstant(2, -8, 7) ||
+           CheckArgRangeIfConstant(3, -8, 7);
   case RISCV::BI__builtin_riscv_aes32dsi:
   case RISCV::BI__builtin_riscv_aes32dsmi:
   case RISCV::BI__builtin_riscv_aes32esi:

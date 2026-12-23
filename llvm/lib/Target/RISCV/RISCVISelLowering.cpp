@@ -936,6 +936,9 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::CLEAR_CACHE, MVT::Other, Custom);
   }
 
+  if (Subtarget.hasVendorXTTTensix())
+    setOperationAction(ISD::INTRINSIC_VOID, MVT::Other, Custom);
+
   if (Subtarget.hasVInstructions()) {
     setBooleanVectorContents(ZeroOrNegativeOneBooleanContent);
 
@@ -14814,12 +14817,42 @@ lowerFixedVectorSegStoreIntrinsics(unsigned IntNo, SDValue Op,
       FixedIntrinsic->getMemoryVT(), FixedIntrinsic->getMemOperand());
 }
 
+// Push an instruction word to the Tensix coprocessor.
+static SDValue lowerTensixPush(SDValue Op, SelectionDAG &DAG,
+                               const RISCVSubtarget &Subtarget) {
+  if (!Subtarget.hasVendorXTTTensix() || Subtarget.is64Bit())
+    return SDValue();
+
+  SDLoc DL(Op);
+  SDValue Chain = Op.getOperand(0);
+  SDValue Word = Op.getOperand(2);
+
+  // .ttinsn encodes any constant whose top two bits are not both set. Its
+  // operand is unsigned, which needs more than an i32 constant.
+  if (auto *C = dyn_cast<ConstantSDNode>(Word)) {
+    uint64_t Imm = C->getZExtValue();
+    if ((Imm >> 30) != 3)
+      return SDValue(
+          DAG.getMachineNode(RISCV::TT_TTINSN, DL, MVT::Other,
+                             DAG.getTargetConstant(Imm, DL, MVT::i64), Chain),
+          0);
+  }
+
+  // Anything else is stored to the instruction buffer, which means the same.
+  SDValue Addr =
+      DAG.getConstant(Subtarget.getTensixInstrBufAddress(), DL, MVT::i32);
+  return DAG.getStore(Chain, DL, Word, Addr, MachinePointerInfo(), Align(4),
+                      MachineMemOperand::MOVolatile);
+}
+
 SDValue RISCVTargetLowering::LowerINTRINSIC_VOID(SDValue Op,
                                                  SelectionDAG &DAG) const {
   unsigned IntNo = Op.getConstantOperandVal(1);
   switch (IntNo) {
   default:
     break;
+  case Intrinsic::riscv_tt_push:
+    return lowerTensixPush(Op, DAG, Subtarget);
   case Intrinsic::riscv_seg2_store_mask:
   case Intrinsic::riscv_seg3_store_mask:
   case Intrinsic::riscv_seg4_store_mask:

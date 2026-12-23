@@ -736,3 +736,8 @@ include "clang/Basic/BuiltinsRISCVXAndes.td"
 // MIPS extensions.
 //===----------------------------------------------------------------------===//
 include "clang/Basic/BuiltinsRISCVXMIPS.td"
+
+//===----------------------------------------------------------------------===//
+// XTTTensix<arch> extensions.
+//===----------------------------------------------------------------------===//
+include "clang/Basic/BuiltinsRISCVXTT.td"

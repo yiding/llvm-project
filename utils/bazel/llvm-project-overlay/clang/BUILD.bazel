@@ -333,6 +333,12 @@ td_library(
 )
 
 td_library(
+    name = "BuiltinsRISCVXTTTdFiles",
+    srcs = ["include/clang/Basic/BuiltinsRISCVXTT.td"],
+    includes = ["include"],
+)
+
+td_library(
     name = "BuiltinsX86BaseTdFiles",
     srcs = ["include/clang/Basic/BuiltinsX86Base.td"],
     includes = ["include"],
@@ -464,6 +470,7 @@ gentbl_cc_library(
         ":BuiltinsRISCVXAndesTdFiles",
         ":BuiltinsRISCVXCVTdFiles",
         ":BuiltinsRISCVXMIPSTdFiles",
+        ":BuiltinsRISCVXTTTdFiles",
     ],
 )
 

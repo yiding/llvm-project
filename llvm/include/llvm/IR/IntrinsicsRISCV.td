@@ -103,6 +103,23 @@ def int_riscv_tt_grevi
                              ImmArg<ArgIndex<1>>]>;
 
 //===----------------------------------------------------------------------===//
+// Tenstorrent XTTTensix<arch>
+
+// Push one 32-bit instruction word to this core's thread of the Tensix
+// coprocessor. This behaves like a volatile store to memory which the program
+// cannot otherwise access: pushes keep their order and number, also relative to
+// volatile accesses and fences, but do not affect ordinary memory. As with a
+// volatile store, willreturn is left out: a push waits while the coprocessor's
+// queue is full, which is forever if the coprocessor is stuck. nomerge keeps
+// "if (c) push(1); else push(2);" from becoming a push of a word which is no
+// longer a constant.
+let TargetPrefix = "riscv" in
+def int_riscv_tt_push
+    : Intrinsic<[], [llvm_i32_ty],
+                [IntrInaccessibleMemOnly, IntrHasSideEffects, IntrNoCallback,
+                 IntrNoFree, IntrNoMerge]>;
+
+//===----------------------------------------------------------------------===//
 // May-Be-Operations
 
 let TargetPrefix = "riscv" in {

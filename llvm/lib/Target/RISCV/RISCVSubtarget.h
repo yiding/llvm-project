@@ -223,6 +223,13 @@ public:
 
   bool hasVendorXTTTensix() const { return HasVendorXTTTensixBH; }
 
+  /// The address where a store pushes an instruction to this core's own thread
+  /// of the Tensix coprocessor (INSTRN_BUF_BASE).
+  uint32_t getTensixInstrBufAddress() const {
+    assert(hasVendorXTTTensix() && "no Tensix coprocessor");
+    return 0xFFE40000;
+  }
+
   bool hasBEXTILike() const { return HasStdExtZbs || HasVendorXTHeadBs; }
 
   bool hasConditionalMoveFusion() const {

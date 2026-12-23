@@ -667,7 +667,7 @@ The current vendor extensions supported are:
 
 `XTTTensixBH`
 
-: LLVM implements the [`.ttinsn` instruction](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/PushTensixInstruction.md) which pushes an instruction to the Tensix coprocessor in Tenstorrent Blackhole. It uses the encoding space of compressed instructions, so this is incompatible with `Zca`. There is no support for individual Tensix instructions.
+: LLVM implements the [`.ttinsn` instruction](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/PushTensixInstruction.md) which pushes an instruction to the Tensix coprocessor in Tenstorrent Blackhole. It uses the encoding space of compressed instructions, so this is incompatible with `Zca`. See [Tensix Coprocessor Instructions](#tensix-coprocessor-instructions) for how to push instructions from LLVM IR. There is no support for individual Tensix instructions.
 
 `XTTZbkb`
 
@@ -710,6 +710,54 @@ The current vendor extensions supported are:
 
 : SpacemiT defines the [Integrated Matrix Extension (IME) specification](https://github.com/spacemit-com/docs-ai/blob/main/en/architecture/ime_extension.md)
   LLVM implements the hardware-adapted subset for SpacemiT A100
+
+## Tensix Coprocessor Instructions
+
+The `XTTTensixBH` extension provides one intrinsic, which pushes a 32-bit
+instruction word to the calling core's own thread of the Tensix coprocessor:
+
+```llvm
+declare void @llvm.riscv.tt.push(i32 %word)
+```
+
+A word which is a constant after optimization is pushed by a `.ttinsn`
+instruction. Any other word, and also a constant which `.ttinsn` cannot encode
+because its top two bits are both set, is stored to the address of the core's
+instruction buffer, which the backend knows. To push to the thread of another
+core, where the hardware allows that, use a volatile store.
+
+A push behaves like a volatile store to memory which the program cannot
+otherwise access:
+
+- Pushes are not removed or repeated, and they are not reordered with each other,
+  with volatile accesses, with fences, or with inline assembly that has side
+  effects.
+- Ordinary loads and stores may be moved across a push, or removed if they are
+  redundant or dead. If the coprocessor accesses the same memory, use volatile
+  accesses or a fence.
+- The order is that in which the core issues the instructions. As with other
+  stores, the hardware does not promise that a push and an access to a different
+  memory region take effect in that order. See [the documentation of the memory
+  ordering](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/MemoryOrdering.md).
+
+There are no intrinsics for particular Tensix instructions such as `REPLAY` and
+`INCRWC`: these are pushes of a word with that instruction's encoding.
+
+Clang provides `__builtin_rvtt_ttinsn`, `__builtin_rvtt_ttreplay`,
+`__builtin_rvtt_ttincrwc` and `__builtin_rvtt_synth_opcode`, with the signatures
+used by Tenstorrent's GCC. They differ from it in these ways:
+
+- The instruction buffer argument is ignored, because it can only be null or the
+  core's own instruction buffer.
+- A word or `REPLAY` length which is not constant is accepted even if the
+  instruction buffer is null.
+- Arguments of `ttreplay` and `ttincrwc` that must be constant for GCC may be
+  variable. Their range is only checked if they are constant expressions, and
+  excess bits are ignored otherwise.
+- The flags and register masks of `ttinsn` have no effect.
+- `__builtin_rvtt_synth_opcode(ID, N)` returns `N`. The instruction bits that
+  GCC would add to it are added by the `__builtin_rvtt_ttreplay` which has the
+  same ID.
 
 ## Experimental C Intrinsics
 

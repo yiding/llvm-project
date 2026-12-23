@@ -44,7 +44,8 @@ def : Pat<(i32 (bitreverse (i32 GPR:$rs1))), (TT_GREVI GPR:$rs1, 31)>;
 //
 // This is parsed by RISCVAsmParser::parseDirectiveTTInsn and decoded by
 // RISCVDisassembler::getInstructionTTInsn. isCodeGenOnly = 1 hides it from the
-// tablegened parser and decoder.
+// tablegened parser and decoder. llvm.riscv.tt.push is selected to this by
+// RISCVTargetLowering::LowerINTRINSIC_VOID.
 let Predicates = [HasVendorXTTTensix], isCodeGenOnly = 1, hasSideEffects = 1,
     mayLoad = 0, mayStore = 1 in
 def TT_TTINSN : RVInst<(outs), (ins uimm32:$imm), ".ttinsn", "$imm", [],

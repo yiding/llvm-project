@@ -1888,6 +1888,10 @@ documentation](CIR/index.md) for more information regarding ClangIR's status and
 
 - The handling of __int128 arguments with the LP64E ABI now matches gcc.
 
+- Added `__builtin_rvtt_ttinsn`, `__builtin_rvtt_ttreplay`,
+  `__builtin_rvtt_ttincrwc` and `__builtin_rvtt_synth_opcode`, which push
+  instructions to the Tensix coprocessor of Tenstorrent Blackhole.
+
 #### CUDA/HIP Language Changes
 
 - HIP compilations now search `include/hipccl` and `include/libhipcxx` in the selected

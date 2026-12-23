@@ -1076,6 +1076,55 @@ Value *CodeGenFunction::EmitRISCVCpuIs(StringRef CPUStr) {
   return Result;
 }
 
+// Emit a builtin which pushes an instruction to the Tensix coprocessor. The
+// instruction buffer argument is not used, because it can only be this core's
+// own (or null), which is where llvm.riscv.tt.push always pushes to.
+static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
+                              ArrayRef<Value *> Ops) {
+  CGBuilderTy &Builder = CGF.Builder;
+  // Put the low Width bits of V at bit Shift of the instruction word.
+  auto Field = [&](Value *V, unsigned Width, unsigned Shift) {
+    return Builder.CreateShl(
+        Builder.CreateAnd(V, llvm::maskTrailingOnes<uint32_t>(Width)), Shift);
+  };
+
+  Value *Word;
+  switch (BuiltinID) {
+  default:
+    llvm_unreachable("unexpected builtin ID");
+  case clang::RISCV::BI__builtin_rvtt_synth_opcode:
+    // The vendor GCC returns the operand-independent bits of the instruction
+    // pushed by the builtin with the same ID, plus the second argument. That
+    // builtin adds those bits itself here, so leave them out.
+    return Ops[1];
+  case clang::RISCV::BI__builtin_rvtt_ttinsn:
+    // The meaning of the flags and register masks is not documented. All known
+    // uses pass zero.
+    Word = Ops[1];
+    break;
+  case clang::RISCV::BI__builtin_rvtt_ttreplay: {
+    Word = Builder.CreateOr(Builder.getInt32(0x04 << 24), Field(Ops[4], 5, 14));
+    Word = Builder.CreateOr(Word, Field(Ops[5], 1, 1));
+    Word = Builder.CreateOr(Word, Field(Ops[6], 1, 0));
+    // If the length is not constant and there is an ID, then the caller has
+    // made the word from __builtin_rvtt_synth_opcode and the length.
+    if (cast<ConstantInt>(Ops[3])->isZero() || isa<ConstantInt>(Ops[1]))
+      Word = Builder.CreateOr(Word, Field(Ops[1], 6, 4));
+    else
+      Word = Builder.CreateAdd(Word, Ops[2]);
+    break;
+  }
+  case clang::RISCV::BI__builtin_rvtt_ttincrwc:
+    Word = Builder.CreateOr(Builder.getInt32(0x38 << 24), Field(Ops[0], 6, 18));
+    Word = Builder.CreateOr(Word, Field(Ops[1], 4, 14));
+    Word = Builder.CreateOr(Word, Field(Ops[2], 4, 10));
+    Word = Builder.CreateOr(Word, Field(Ops[3], 4, 6));
+    break;
+  }
+  return Builder.CreateCall(CGF.CGM.getIntrinsic(Intrinsic::riscv_tt_push),
+                            Word);
+}
+
 Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
                                              const CallExpr *E,
                                              ReturnValueSlot ReturnValue) {
@@ -2573,6 +2622,13 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
   case RISCV::BI__builtin_riscv_grevi_32:
     ID = Intrinsic::riscv_tt_grevi;
     break;
+
+  // XTTTensix<arch>
+  case RISCV::BI__builtin_rvtt_ttinsn:
+  case RISCV::BI__builtin_rvtt_ttreplay:
+  case RISCV::BI__builtin_rvtt_ttincrwc:
+  case RISCV::BI__builtin_rvtt_synth_opcode:
+    return emitRVTTBuiltin(*this, BuiltinID, Ops);
 
   // Zk builtins
 
