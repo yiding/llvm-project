@@ -1983,6 +1983,12 @@ def HasVendorXTTTensix
                          "'XTTTensixBH' (Tenstorrent Blackhole Tensix "
                          "Instructions)">;
 
+def HasVendorXTTTensixBH
+    : Predicate<"Subtarget->hasVendorXTTTensixBH()">,
+      AssemblerPredicate<(all_of FeatureVendorXTTTensixBH),
+                         "'XTTTensixBH' (Tenstorrent Blackhole Tensix "
+                         "Instructions)">;
+
 // Andes Extension(s)
 
 def FeatureVendorXAndesPerf

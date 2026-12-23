@@ -54,7 +54,8 @@ private:
                                 ArrayRef<uint8_t> Bytes, uint64_t Address,
                                 raw_ostream &CStream) const;
   DecodeStatus getInstructionTTInsn(MCInst &Instr, uint64_t &Size,
-                                    ArrayRef<uint8_t> Bytes) const;
+                                    ArrayRef<uint8_t> Bytes,
+                                    uint64_t Address) const;
   DecodeStatus getInstruction16(MCInst &Instr, uint64_t &Size,
                                 ArrayRef<uint8_t> Bytes, uint64_t Address,
                                 raw_ostream &CStream) const;
@@ -479,6 +480,20 @@ static DecodeStatus decodeCVInsertIs2Operand(MCInst &Inst, uint32_t Imm,
   return decodeUImmOperand<5>(Inst, Imm, Address, Decoder);
 }
 
+static DecodeStatus decodeSFPLOADMACRO(MCInst &Inst, uint32_t Insn,
+                                       uint64_t Address,
+                                       const MCDisassembler *Decoder) {
+  uint32_t Word = llvm::rotr(Insn, 2);
+  // The lowest bit of the address is also bit 2 of the register.
+  unsigned Reg = fieldFromInstruction(Word, 20, 2) | (Word & 1) << 2;
+  Inst.addOperand(MCOperand::createImm(fieldFromInstruction(Word, 22, 2)));
+  Inst.addOperand(MCOperand::createReg(RISCV::LReg0 + Reg));
+  Inst.addOperand(MCOperand::createImm(fieldFromInstruction(Word, 0, 10)));
+  Inst.addOperand(MCOperand::createImm(fieldFromInstruction(Word, 16, 4)));
+  Inst.addOperand(MCOperand::createImm(fieldFromInstruction(Word, 13, 3)));
+  return MCDisassembler::Success;
+}
+
 static DecodeStatus decodeZcmpRlist(MCInst &Inst, uint32_t Imm,
                                     uint64_t Address,
                                     const MCDisassembler *Decoder) {
@@ -672,9 +687,9 @@ static constexpr DecoderListEntry DecoderList16[]{
 
 // Tensix instructions are encoded as themselves rotated left by two bits. See
 // TT_TTINSN.
-DecodeStatus
-RISCVDisassembler::getInstructionTTInsn(MCInst &MI, uint64_t &Size,
-                                        ArrayRef<uint8_t> Bytes) const {
+DecodeStatus RISCVDisassembler::getInstructionTTInsn(MCInst &MI, uint64_t &Size,
+                                                     ArrayRef<uint8_t> Bytes,
+                                                     uint64_t Address) const {
   if (Bytes.size() < 4) {
     Size = 0;
     return MCDisassembler::Fail;
@@ -682,6 +697,13 @@ RISCVDisassembler::getInstructionTTInsn(MCInst &MI, uint64_t &Size,
   Size = 4;
 
   uint32_t Insn = support::endian::read32le(Bytes.data());
+  if (decodeInstruction(DecoderTableXTTTensixBH32, MI, Insn, Address, this,
+                        STI) != MCDisassembler::Fail)
+    return MCDisassembler::Success;
+
+  // Anything else, including words of known instructions which can't be written
+  // with their operands.
+  MI.clear();
   MI.setOpcode(RISCV::TT_TTINSN);
   MI.addOperand(MCOperand::createImm(llvm::rotr(Insn, 2)));
   return MCDisassembler::Success;
@@ -756,7 +778,7 @@ DecodeStatus RISCVDisassembler::getInstruction(MCInst &MI, uint64_t &Size,
   // cores which have 32-bit instructions there instead.
   if ((Bytes[0] & 0b11) != 0b11 &&
       STI.hasFeature(RISCV::FeatureVendorXTTTensixBH))
-    return getInstructionTTInsn(MI, Size, Bytes);
+    return getInstructionTTInsn(MI, Size, Bytes, Address);
   if ((Bytes[0] & 0b11) != 0b11)
     return getInstruction16(MI, Size, Bytes, Address, CS);
 

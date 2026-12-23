@@ -14,7 +14,7 @@ define void @push() nounwind {
 ; CHECK: .ttinsn 2382364672
 ; CHECK: ret
 ; OBJ: 1000014c .ttinsn 67108947
-; OBJ: 38000002 .ttinsn 2382364672
+; OBJ: 38000002 sfpstochrnd L0, L0, L0, 0, 0, 0
 ; OBJ: ret
   call void asm sideeffect ".ttinsn $0", "i"(i32 67108947)
   call void asm sideeffect ".ttinsn $0", "i"(i32 -1912602624)

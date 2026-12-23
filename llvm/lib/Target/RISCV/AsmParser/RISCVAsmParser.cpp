@@ -238,6 +238,7 @@ class RISCVAsmParser : public MCTargetAsmParser {
   }
 
   ParseStatus parseRegReg(OperandVector &Operands);
+  ParseStatus parseSFPUReg(OperandVector &Operands);
   ParseStatus parseXSfmmVType(OperandVector &Operands);
   ParseStatus parseZcmpStackAdj(OperandVector &Operands,
                                 bool ExpectNegative = false);
@@ -741,6 +742,18 @@ public:
       return false;
     bool IsConstantImm = evaluateConstantExpr(getExpr(), Imm);
     return IsConstantImm && isShiftedUInt<N, S>(Imm);
+  }
+
+  bool isSFPUReg() const {
+    return Kind == KindTy::Register && Reg >= RISCV::LReg0 &&
+           Reg <= RISCV::LReg15;
+  }
+
+  template <int Lo, int Hi> bool isSFPUImm() const {
+    if (!isExpr())
+      return false;
+    int64_t Imm;
+    return evaluateConstantExpr(getExpr(), Imm) && Imm >= Lo && Imm <= Hi;
   }
 
   template <class Pred> bool isUImmPred(Pred p) const {
@@ -1776,6 +1789,10 @@ MCRegister RISCVAsmParser::matchRegisterNameHelper(StringRef Name) const {
   static_assert(RISCV::F0_D < RISCV::F0_Q, "FPR matching must be updated");
   if (!Reg)
     Reg = MatchRegisterAltName(Name);
+  // These are only recognized as operands of SFPU instructions, see
+  // parseSFPUReg. Elsewhere L0 can be the name of a symbol.
+  if (Reg >= RISCV::LReg0 && Reg <= RISCV::LReg15)
+    Reg = MCRegister();
   if (isRVE() && Reg >= RISCV::X16 && Reg <= RISCV::X31)
     Reg = MCRegister();
   return Reg;
@@ -2755,6 +2772,19 @@ ParseStatus RISCVAsmParser::parseZeroOffsetMemOp(OperandVector &Operands) {
         OptionalImmOp->getStartLoc(), "optional integer offset must be 0",
         SMRange(OptionalImmOp->getStartLoc(), OptionalImmOp->getEndLoc()));
 
+  return ParseStatus::Success;
+}
+
+ParseStatus RISCVAsmParser::parseSFPUReg(OperandVector &Operands) {
+  if (getTok().isNot(AsmToken::Identifier))
+    return ParseStatus::NoMatch;
+  MCRegister Reg = MatchRegisterName(getTok().getIdentifier());
+  if (Reg < RISCV::LReg0 || Reg > RISCV::LReg15)
+    return ParseStatus::NoMatch;
+  SMLoc S = getLoc();
+  SMLoc E = getTok().getEndLoc();
+  getLexer().Lex();
+  Operands.push_back(RISCVOperand::createReg(Reg, S, E));
   return ParseStatus::Success;
 }
 
@@ -4102,6 +4132,17 @@ static bool isZvvfmmScaleOpcode(unsigned Opcode) {
 bool RISCVAsmParser::validateInstruction(MCInst &Inst,
                                          OperandVector &Operands) {
   unsigned Opcode = Inst.getOpcode();
+
+  if (Opcode == RISCV::SFPLOADMACRO) {
+    unsigned Reg = Inst.getOperand(1).getReg() - RISCV::LReg0;
+    if (Reg > 7)
+      return Error(Operands[2]->getStartLoc(),
+                   "register must be an SFPU register, L0 to L7");
+    // One bit is used for both.
+    if (((Reg >> 2) & 1) != (Inst.getOperand(2).getImm() & 1))
+      return Error(Operands[3]->getStartLoc(),
+                   "address must be odd for L4 to L7 and even for L0 to L3");
+  }
 
   if (Opcode == RISCV::PseudoVMSGEU_VX_M_T ||
       Opcode == RISCV::PseudoVMSGE_VX_M_T) {

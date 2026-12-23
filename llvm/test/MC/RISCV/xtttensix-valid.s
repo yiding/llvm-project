@@ -2,7 +2,7 @@
 # RUN:     | FileCheck -check-prefixes=CHECK-ASM,CHECK-ASM-AND-OBJ %s
 # RUN: llvm-mc -filetype=obj -triple=riscv32 -mattr=+xtttensixbh < %s \
 # RUN:     | llvm-objdump --no-print-imm-hex --mattr=+xtttensixbh -M no-aliases -d - \
-# RUN:     | FileCheck --check-prefix=CHECK-ASM-AND-OBJ %s
+# RUN:     | FileCheck --check-prefixes=CHECK-OBJ,CHECK-ASM-AND-OBJ %s
 
 # The encoding is the value rotated left by two bits, so cover each possible
 # value of the two bits which end up at the bottom.
@@ -11,7 +11,9 @@
 # CHECK-ASM: encoding: [0x4c,0x01,0x00,0x10]
 .ttinsn 0x04000053
 
-# CHECK-ASM-AND-OBJ: .ttinsn 1879105536
+# This one is disassembled by its name.
+# CHECK-ASM: .ttinsn 1879105536
+# CHECK-OBJ: sfpload L0, 0, 0, 7
 # CHECK-ASM: encoding: [0x01,0x80,0x03,0xc0]
 .ttinsn 0x7000e000
 
