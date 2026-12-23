@@ -841,6 +841,11 @@ TEST(ParseArchString, RejectsConflictingExtensions) {
               "'d' and 'xwchc' extensions are incompatible");
   }
 
+  for (StringRef Input : {"rv32ic_xtttensixbh", "rv32i_zca_xtttensixbh"}) {
+    EXPECT_EQ(toString(RISCVISAInfo::parseArchString(Input, true).takeError()),
+              "'xtttensixbh' and 'zca' extensions are incompatible");
+  }
+
   for (StringRef Input : {"rv32i_zcb_xwchc"}) {
     EXPECT_EQ(toString(RISCVISAInfo::parseArchString(Input, true).takeError()),
               "'xwchc' and 'zcb' extensions are incompatible");
@@ -1856,6 +1861,8 @@ R"(All available -march extensions for RISC-V
     xtheadmempair        1.0
     xtheadsync           1.0
     xtheadvdot           1.0
+    xtttensixbh          1.0
+    xttzbkb              1.0
     xwchc                2.2
 
 Experimental extensions

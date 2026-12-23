@@ -484,6 +484,11 @@ Makes programs 10x faster by doing Special New Thing.
 * A `preserve_most` function no longer preserves the registers it uses to
   return a value. Restoring X10 and X11 in the epilogue could clobber the
   return value.
+* Added `-mcpu=tt-bh` and `-mcpu=tt-bh-tensix` for the "baby" RISC-V cores in
+  Tenstorrent Blackhole, and the `XTTZbkb` and `XTTTensixBH` vendor extensions
+  they implement.
+* `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
+  available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1
   processor, with a scheduling model.
 * The behavior of i128 arguments with the LP64E ABI now matches gcc.

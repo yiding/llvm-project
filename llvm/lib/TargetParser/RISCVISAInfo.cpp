@@ -786,7 +786,8 @@ Error RISCVISAInfo::checkDependency() {
       {"xqci"},    {"xqcia"},   {"xqciac"},  {"xqcibi"},   {"xqcibm"},
       {"xqcicli"}, {"xqcicm"},  {"xqcics"},  {"xqcicsr"},  {"xqciint"},
       {"xqciio"},  {"xqcilb"},  {"xqcili"},  {"xqcilia"},  {"xqcilo"},
-      {"xqcilsm"}, {"xqcisim"}, {"xqcisls"}, {"xqcisync"},
+      {"xqcilsm"}, {"xqcisim"}, {"xqcisls"}, {"xqcisync"}, {"xtttensixbh"},
+      {"xttzbkb"},
   };
 
   if (HasI && HasE)
@@ -821,6 +822,10 @@ Error RISCVISAInfo::checkDependency() {
     if (Exts.count("zcb") != 0)
       return getIncompatibleError("xwchc", "zcb");
   }
+
+  // Tensix instructions use the encoding space of compressed instructions.
+  if (Exts.count("xtttensixbh") != 0 && Exts.count("zca") != 0)
+    return getIncompatibleError("xtttensixbh", "zca");
 
   if (Exts.count("zclsd") != 0 && Exts.count("zcf") != 0)
     return getIncompatibleError("zclsd", "zcf");

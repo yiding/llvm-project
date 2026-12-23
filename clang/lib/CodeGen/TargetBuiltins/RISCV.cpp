@@ -2569,6 +2569,11 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
     break;
   }
 
+  // XTTZbkb
+  case RISCV::BI__builtin_riscv_grevi_32:
+    ID = Intrinsic::riscv_tt_grevi;
+    break;
+
   // Zk builtins
 
   // Zknh

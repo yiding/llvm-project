@@ -978,6 +978,8 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
     // bit_26, vs2, fs1
     return SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 1);
   // Check if byteselect is in [0, 3]
+  case RISCV::BI__builtin_riscv_grevi_32:
+    return SemaRef.BuiltinConstantArgRange(TheCall, 1, 0, 31);
   case RISCV::BI__builtin_riscv_aes32dsi:
   case RISCV::BI__builtin_riscv_aes32dsmi:
   case RISCV::BI__builtin_riscv_aes32esi:

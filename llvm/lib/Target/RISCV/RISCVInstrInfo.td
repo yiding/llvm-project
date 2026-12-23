@@ -2428,7 +2428,13 @@ def ReadCounterWide : Pseudo<(outs GPR:$lo, GPR:$hi), (ins i32imm:$csr_lo, i32im
 
 // We lower `trap` to `unimp`, as this causes a hard exception on nearly all
 // systems.
+let Predicates = [NoTrapWithEBreak] in
 def : Pat<(trap), (UNIMP)>;
+
+// Cores without exceptions execute straight through `unimp`, but still stop at
+// `ebreak`.
+let Predicates = [HasTrapWithEBreak] in
+def : Pat<(trap), (EBREAK)>;
 
 // We lower `debugtrap` to `ebreak`, as this will get the attention of the
 // debugger if possible.
@@ -2555,6 +2561,7 @@ include "RISCVInstrInfoXMips.td"
 include "RISCVInstrInfoXAndes.td"
 include "RISCVInstrInfoXSpacemiT.td"
 include "RISCVInstrInfoXAIF.td"
+include "RISCVInstrInfoXTT.td"
 
 //===----------------------------------------------------------------------===//
 // Global ISel

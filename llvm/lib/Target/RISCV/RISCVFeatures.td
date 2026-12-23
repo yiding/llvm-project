@@ -1336,11 +1336,6 @@ def HasStdExtP : Predicate<"Subtarget->hasStdExtP()">,
                  AssemblerPredicate<(all_of FeatureStdExtP),
                                     "'Base P' (Packed SIMD)">;
 
-def HasStdExtZbkbOrP
-    : Predicate<"Subtarget->hasStdExtZbkb() || Subtarget->hasStdExtP()">,
-      AssemblerPredicate<(any_of FeatureStdExtZbkb, FeatureStdExtP),
-                         "'Zbkb' (Bitmanip instructions for Cryptography) or "
-                         "'Base P' (Packed-SIMD)">;
 
 // "Y" base ISA and Zyhybrid extension (CHERI support)
 //
@@ -1947,6 +1942,41 @@ def FeatureVendorXqci
                       FeatureVendorXqcilsm, FeatureVendorXqcisim,
                       FeatureVendorXqcisls, FeatureVendorXqcisync]>;
 
+// Tenstorrent Extensions
+
+def FeatureVendorXTTZbkb
+    : RISCVExtension<1, 0, "Tenstorrent Subset of Zbkb and grevi">;
+def HasVendorXTTZbkb
+    : Predicate<"Subtarget->hasVendorXTTZbkb()">,
+      AssemblerPredicate<(all_of FeatureVendorXTTZbkb),
+                         "'XTTZbkb' (Tenstorrent Subset of Zbkb and grevi)">;
+
+def HasStdExtZbkbOrXTTZbkb
+    : Predicate<"Subtarget->hasBREV8()">,
+      AssemblerPredicate<(any_of FeatureStdExtZbkb, FeatureVendorXTTZbkb),
+                         "'Zbkb' (Bitmanip instructions for Cryptography) or "
+                         "'XTTZbkb' (Tenstorrent Subset of Zbkb and grevi)">;
+
+def HasStdExtZbkbOrPOrXTTZbkb
+    : Predicate<"Subtarget->hasStdExtZbkb() || Subtarget->hasStdExtP() || "
+                "Subtarget->hasVendorXTTZbkb()">,
+      AssemblerPredicate<(any_of FeatureStdExtZbkb, FeatureStdExtP,
+                          FeatureVendorXTTZbkb),
+                         "'Zbkb' (Bitmanip instructions for Cryptography) or "
+                         "'Base P' (Packed-SIMD) or "
+                         "'XTTZbkb' (Tenstorrent Subset of Zbkb and grevi)">;
+
+// The Tensix coprocessor's instruction set differs between generations, so each
+// has its own extension. HasVendorXTTTensix covers what they have in common.
+def FeatureVendorXTTTensixBH
+    : RISCVExtension<1, 0, "Tenstorrent Blackhole Tensix Instructions">;
+
+def HasVendorXTTTensix
+    : Predicate<"Subtarget->hasVendorXTTTensix()">,
+      AssemblerPredicate<(any_of FeatureVendorXTTTensixBH),
+                         "'XTTTensixBH' (Tenstorrent Blackhole Tensix "
+                         "Instructions)">;
+
 // Andes Extension(s)
 
 def FeatureVendorXAndesPerf
@@ -2128,6 +2158,13 @@ def FeaturePermissiveZalrsc
     : SubtargetFeature<
           "permissive-zalrsc", "HasPermissiveZalrsc", "true",
           "Implementation permits non-base instructions between LR/SC pairs">;
+
+def FeatureTrapWithEBreak
+    : SubtargetFeature<"trap-with-ebreak", "HasTrapWithEBreak", "true",
+                       "Lower traps to ebreak, for cores where illegal "
+                       "instructions do not trap">;
+def HasTrapWithEBreak : Predicate<"Subtarget->hasTrapWithEBreak()">;
+def NoTrapWithEBreak : Predicate<"!Subtarget->hasTrapWithEBreak()">;
 
 def FeatureTaggedGlobals : SubtargetFeature<"tagged-globals",
     "AllowTaggedGlobals",

@@ -665,6 +665,14 @@ The current vendor extensions supported are:
 
 : LLVM implements load/store pair instructions for the [p8700 processor](https://mips.com/products/hardware/p8700/) by MIPS.
 
+`XTTTensixBH`
+
+: LLVM implements the [`.ttinsn` instruction](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/PushTensixInstruction.md) which pushes an instruction to the Tensix coprocessor in Tenstorrent Blackhole. It uses the encoding space of compressed instructions, so this is incompatible with `Zca`. There is no support for individual Tensix instructions.
+
+`XTTZbkb`
+
+: LLVM implements the [additional bit manipulation instructions](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md#bit-manipulation) of the RISC-V cores in Tenstorrent Blackhole: `pack` and `brev8` from `Zbkb`, and `grevi` from version 0.94 of the draft bit manipulation extension.
+
 `XAndesPerf`
 
 : LLVM implements [version 5.0.0 of the Andes Performance Extension specification](https://github.com/andestech/andes-v5-isa/releases/download/ast-v5_4_0-release/AndeStar_V5_ISA_Spec_UM165-v1.5.08-20250317.pdf) by Andes Technology. All instructions are prefixed with `nds.` as described in the specification.

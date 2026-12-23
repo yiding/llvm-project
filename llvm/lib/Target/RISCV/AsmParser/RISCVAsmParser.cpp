@@ -252,6 +252,7 @@ class RISCVAsmParser : public MCTargetAsmParser {
   bool parseDirectiveOption();
   bool parseDirectiveAttribute();
   bool parseDirectiveInsn(SMLoc L);
+  bool parseDirectiveTTInsn(SMLoc L);
   bool parseDirectiveVariantCC();
 
   /// Helper to reset target features for a new arch string. It
@@ -3028,6 +3029,8 @@ ParseStatus RISCVAsmParser::parseDirective(AsmToken DirectiveID) {
     return parseDirectiveAttribute();
   if (IDVal == ".insn")
     return parseDirectiveInsn(DirectiveID.getLoc());
+  if (IDVal == ".ttinsn")
+    return parseDirectiveTTInsn(DirectiveID.getLoc());
   if (IDVal == ".variant_cc")
     return parseDirectiveVariantCC();
 
@@ -3490,6 +3493,34 @@ bool RISCVAsmParser::parseDirectiveInsn(SMLoc L) {
   return matchAndEmitInstruction(L, Opcode, Operands, Parser.getStreamer(),
                                  ErrorInfo,
                                  /*MatchingInlineAsm=*/false);
+}
+
+/// parseDirectiveTTInsn
+/// ::= .ttinsn value
+bool RISCVAsmParser::parseDirectiveTTInsn(SMLoc L) {
+  if (!getSTI().hasFeature(RISCV::FeatureVendorXTTTensixBH))
+    return Error(L, "'.ttinsn' requires a Tenstorrent Tensix extension, such "
+                    "as 'xtttensixbh'");
+
+  MCAsmParser &Parser = getParser();
+  SMLoc ValueLoc = Parser.getTok().getLoc();
+  int64_t Value;
+  if (Parser.parseAbsoluteExpression(Value))
+    return true;
+
+  // Inline assembly prints operands as signed values.
+  if (!isUInt<32>(Value) && !isInt<32>(Value))
+    return Error(ValueLoc, "value does not fit into 32 bits");
+  uint32_t Insn = static_cast<uint32_t>(Value);
+  if ((Insn >> 30) == 0b11)
+    return Error(ValueLoc, "value is not a Tensix instruction, as its top two "
+                           "bits are both set");
+
+  if (Parser.parseEOL())
+    return true;
+
+  emitToStreamer(getStreamer(), MCInstBuilder(RISCV::TT_TTINSN).addImm(Insn));
+  return false;
 }
 
 /// parseDirectiveVariantCC

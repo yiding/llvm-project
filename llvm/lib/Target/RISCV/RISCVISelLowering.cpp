@@ -363,6 +363,8 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
 
   if (Subtarget.hasREVLike()) {
     setOperationAction(ISD::BITREVERSE, XLenVT, Legal);
+    if (Subtarget.hasVendorXTTZbkb())
+      setOperationAction(ISD::BITREVERSE, MVT::i8, Custom);
   } else {
     // Zbkb can use rev8+brev8 to implement bitreverse.
     setOperationAction(ISD::BITREVERSE, XLenVT,
@@ -1928,13 +1930,24 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
                        {MVT::i8, MVT::i16, MVT::i32, XLenVT}, Expand);
 
   if (Subtarget.hasForcedAtomics()) {
-    // Force __sync libcalls to be emitted for atomic rmw/cas operations.
-    setOperationAction(
-        {ISD::ATOMIC_CMP_SWAP, ISD::ATOMIC_SWAP, ISD::ATOMIC_LOAD_ADD,
-         ISD::ATOMIC_LOAD_SUB, ISD::ATOMIC_LOAD_AND, ISD::ATOMIC_LOAD_OR,
-         ISD::ATOMIC_LOAD_XOR, ISD::ATOMIC_LOAD_NAND, ISD::ATOMIC_LOAD_MIN,
-         ISD::ATOMIC_LOAD_MAX, ISD::ATOMIC_LOAD_UMIN, ISD::ATOMIC_LOAD_UMAX},
-        {MVT::i8, MVT::i16, MVT::i32, XLenVT}, LibCall);
+    // Force __sync libcalls to be emitted for atomic rmw/cas operations, other
+    // than those which Zaamo can do in one instruction when there is no Zalrsc
+    // for the rest.
+    bool HasOnlyAMO =
+        Subtarget.hasStdExtZaamo() && !Subtarget.hasStdExtZalrsc();
+    for (MVT VT : {MVT(MVT::i8), MVT(MVT::i16), MVT(MVT::i32), XLenVT}) {
+      setOperationAction({ISD::ATOMIC_CMP_SWAP, ISD::ATOMIC_LOAD_NAND}, VT,
+                         LibCall);
+      if (HasOnlyAMO &&
+          (VT.getSizeInBits() >= 32 || Subtarget.hasStdExtZabha()))
+        continue;
+      setOperationAction({ISD::ATOMIC_SWAP, ISD::ATOMIC_LOAD_ADD,
+                          ISD::ATOMIC_LOAD_SUB, ISD::ATOMIC_LOAD_AND,
+                          ISD::ATOMIC_LOAD_OR, ISD::ATOMIC_LOAD_XOR,
+                          ISD::ATOMIC_LOAD_MIN, ISD::ATOMIC_LOAD_MAX,
+                          ISD::ATOMIC_LOAD_UMIN, ISD::ATOMIC_LOAD_UMAX},
+                         VT, LibCall);
+    }
   }
 
   if (Subtarget.hasVendorXTHeadMemIdx()) {
@@ -2027,7 +2040,7 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
       Subtarget.hasVInstructions() || Subtarget.hasStdExtP())
     setTargetDAGCombine(ISD::TRUNCATE);
 
-  if (Subtarget.hasStdExtZbkb())
+  if (Subtarget.hasBREV8())
     setTargetDAGCombine(ISD::BITREVERSE);
 
   if (Subtarget.hasStdExtZbc() && Subtarget.is64Bit())
@@ -18450,7 +18463,7 @@ void RISCVTargetLowering::ReplaceNodeResults(SDNode *N,
     break;
   }
   case ISD::BITREVERSE: {
-    assert(N->getValueType(0) == MVT::i8 && Subtarget.hasStdExtZbkb() &&
+    assert(N->getValueType(0) == MVT::i8 && Subtarget.hasBREV8() &&
            "Unexpected custom legalisation");
     MVT XLenVT = Subtarget.getXLenVT();
     SDValue NewOp = DAG.getNode(ISD::ANY_EXTEND, DL, XLenVT, N->getOperand(0));
@@ -18466,7 +18479,7 @@ void RISCVTargetLowering::ReplaceNodeResults(SDNode *N,
     MVT XLenVT = Subtarget.getXLenVT();
     assert((VT == MVT::i16 || (VT == MVT::i32 && Subtarget.is64Bit())) &&
            "Unexpected custom legalisation");
-    assert(((N->getOpcode() == RISCVISD::BREV8 && Subtarget.hasStdExtZbkb()) ||
+    assert(((N->getOpcode() == RISCVISD::BREV8 && Subtarget.hasBREV8()) ||
             (N->getOpcode() == RISCVISD::ORC_B && Subtarget.hasStdExtZbb())) &&
            "Unexpected extension");
     SDValue NewOp = DAG.getNode(ISD::ANY_EXTEND, DL, XLenVT, N->getOperand(0));
@@ -24028,7 +24041,7 @@ static SDValue performFP_TO_INT_SATCombine(SDNode *N,
 // smaller than XLenVT.
 static SDValue performBITREVERSECombine(SDNode *N, SelectionDAG &DAG,
                                         const RISCVSubtarget &Subtarget) {
-  assert(Subtarget.hasStdExtZbkb() && "Unexpected extension");
+  assert(Subtarget.hasBREV8() && "Unexpected extension");
 
   SDValue Src = N->getOperand(0);
   if (Src.getOpcode() != ISD::BSWAP)

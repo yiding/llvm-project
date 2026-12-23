@@ -55,10 +55,15 @@ def xperm8_64 : RISCVBuiltin<"uint64_t(uint64_t, uint64_t)">;
 //===----------------------------------------------------------------------===//
 // Zbkb extension.
 //===----------------------------------------------------------------------===//
-def brev8_32 : RISCVBuiltin<"unsigned int(unsigned int)", "zbkb">;
+def brev8_32 : RISCVBuiltin<"unsigned int(unsigned int)", "zbkb|xttzbkb">;
 def brev8_64 : RISCVBuiltin<"uint64_t(uint64_t)", "zbkb,64bit">;
 def zip_32 : RISCVBuiltin<"unsigned int(unsigned int)", "zbkb,32bit">;
 def unzip_32 : RISCVBuiltin<"unsigned int(unsigned int)", "zbkb,32bit">;
+
+//===----------------------------------------------------------------------===//
+// XTTZbkb extension.
+//===----------------------------------------------------------------------===//
+def grevi_32 : RISCVBuiltin<"unsigned int(unsigned int, _Constant unsigned int)", "xttzbkb,32bit">;
 
 //===----------------------------------------------------------------------===//
 // Zknd extension.

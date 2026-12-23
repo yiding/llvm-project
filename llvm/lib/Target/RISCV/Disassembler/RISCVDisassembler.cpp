@@ -53,6 +53,8 @@ private:
   DecodeStatus getInstruction32(MCInst &Instr, uint64_t &Size,
                                 ArrayRef<uint8_t> Bytes, uint64_t Address,
                                 raw_ostream &CStream) const;
+  DecodeStatus getInstructionTTInsn(MCInst &Instr, uint64_t &Size,
+                                    ArrayRef<uint8_t> Bytes) const;
   DecodeStatus getInstruction16(MCInst &Instr, uint64_t &Size,
                                 ArrayRef<uint8_t> Bytes, uint64_t Address,
                                 raw_ostream &CStream) const;
@@ -600,6 +602,10 @@ static constexpr DecoderListEntry DecoderList32[]{
     {DecoderTableRV32Only32, {}, "RV32-only standard 32-bit instructions"},
     {DecoderTableZfinx32, {}, "Zfinx (Float in Integer)"},
     {DecoderTableZdinxRV32Only32, {}, "RV32-only Zdinx (Double in Integer)"},
+    // grevi overlaps with rev8 and brev8, which take precedence.
+    {DecoderTableXTTZbkb32,
+     {RISCV::FeatureVendorXTTZbkb},
+     "Tenstorrent XTTZbkb"},
 };
 
 namespace {
@@ -663,6 +669,23 @@ static constexpr DecoderListEntry DecoderList16[]{
      {RISCV::FeatureStdExtZcy},
      "Zcy (16-bit Instructions overlapping with Zcf/Zcd/Zc*)"},
 };
+
+// Tensix instructions are encoded as themselves rotated left by two bits. See
+// TT_TTINSN.
+DecodeStatus
+RISCVDisassembler::getInstructionTTInsn(MCInst &MI, uint64_t &Size,
+                                        ArrayRef<uint8_t> Bytes) const {
+  if (Bytes.size() < 4) {
+    Size = 0;
+    return MCDisassembler::Fail;
+  }
+  Size = 4;
+
+  uint32_t Insn = support::endian::read32le(Bytes.data());
+  MI.setOpcode(RISCV::TT_TTINSN);
+  MI.addOperand(MCOperand::createImm(llvm::rotr(Insn, 2)));
+  return MCDisassembler::Success;
+}
 
 DecodeStatus RISCVDisassembler::getInstruction16(MCInst &MI, uint64_t &Size,
                                                  ArrayRef<uint8_t> Bytes,
@@ -729,7 +752,11 @@ DecodeStatus RISCVDisassembler::getInstruction(MCInst &MI, uint64_t &Size,
                                                uint64_t Address,
                                                raw_ostream &CS) const {
   CommentStream = &CS;
-  // It's a 16 bit instruction if bit 0 and 1 are not 0b11.
+  // It's a 16 bit instruction if bit 0 and 1 are not 0b11, other than on Tensix
+  // cores which have 32-bit instructions there instead.
+  if ((Bytes[0] & 0b11) != 0b11 &&
+      STI.hasFeature(RISCV::FeatureVendorXTTTensixBH))
+    return getInstructionTTInsn(MI, Size, Bytes);
   if ((Bytes[0] & 0b11) != 0b11)
     return getInstruction16(MI, Size, Bytes, Address, CS);
 

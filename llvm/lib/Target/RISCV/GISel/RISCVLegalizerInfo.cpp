@@ -236,7 +236,8 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
       .lower();
 
   getActionDefinitionsBuilder(G_BITREVERSE)
-      .customFor(ST.hasStdExtZbkb(), {s8})
+      .legalFor(ST.hasVendorXTTZbkb() && !ST.is64Bit(), {sXLen})
+      .customFor(ST.hasBREV8(), {s8})
       .lowerIf(scalarNarrowerThan(0, 8))
       .widenScalarToNextPow2(0)
       .maxScalar(0, sXLen)
@@ -2106,7 +2107,7 @@ bool RISCVLegalizerInfo::legalizeBitreverse(MachineInstr &MI,
                                             MachineIRBuilder &MIB) const {
   assert(MI.getOpcode() == TargetOpcode::G_BITREVERSE && "Unexpected opcode");
 
-  if (!STI.hasStdExtZbkb())
+  if (!STI.hasBREV8())
     return false;
 
   MachineRegisterInfo &MRI = *MIB.getMRI();

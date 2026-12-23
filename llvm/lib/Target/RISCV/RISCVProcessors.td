@@ -781,6 +781,47 @@ def TENSTORRENT_ASCALON_XG : RISCVProcessorModel<"tt-ascalon-xg",
                                                  TTAscalonXGFeatures,
                                                  TTAscalonTuneFeatures>;
 
+// The "baby" cores in Tenstorrent's Tensix-based accelerators, not to be
+// confused with Ascalon. The names and extensions match Tenstorrent's GCC.
+//
+// Each generation has a -mcpu for its plain cores, and one with a -tensix suffix
+// for those which can push instructions to the Tensix coprocessor.
+//
+// None of these have exceptions, so traps have to use ebreak. There is no lr/sc,
+// so atomics which are not a single load, store or AMO need __sync functions.
+// The encoding space for C is used by Tensix instructions. GCC does not list
+// Zihintpause, but allows its builtin, which firmware uses.
+defvar TTBabyCommonFeatures = [FeatureStdExtI,
+                               FeatureStdExtZicsr,
+                               FeatureStdExtZihintpause,
+                               FeatureStdExtM,
+                               FeatureForcedAtomics,
+                               FeatureTrapWithEBreak];
+
+defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,
+                             TunePostRAScheduler];
+
+// Some cores also have parts of F, Zfh and V. Those are left out, as fdiv,
+// fsqrt and their vector equivalents hang the core, and float to integer
+// conversions ignore the rounding mode.
+defvar TTBlackholeFeatures = !listconcat(TTBabyCommonFeatures,
+                                         [Feature32Bit,
+                                          FeatureStdExtZaamo,
+                                          FeatureStdExtZba,
+                                          FeatureStdExtZbb,
+                                          FeatureVendorXTTZbkb]);
+
+def TENSTORRENT_BH : RISCVProcessorModel<"tt-bh",
+                                         TTBlackholeModel,
+                                         TTBlackholeFeatures,
+                                         TTBabyTuneFeatures>;
+
+def TENSTORRENT_BH_TENSIX : RISCVProcessorModel<"tt-bh-tensix",
+                                                TTBlackholeModel,
+                                                !listconcat(TTBlackholeFeatures,
+                                                            [FeatureVendorXTTTensixBH]),
+                                                TTBabyTuneFeatures>;
+
 // VeeR EH1 raises the minimum jump-table size: a jump-table dispatch costs
 // 4 to 10 cycles more than a predicted branch tree, and branch trees stay
 // ahead up to about 10 cases even when the switch value is random.

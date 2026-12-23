@@ -94,6 +94,15 @@ let TargetPrefix = "riscv" in {
 } // TargetPrefix = "riscv"
 
 //===----------------------------------------------------------------------===//
+// Tenstorrent XTTZbkb
+
+let TargetPrefix = "riscv" in
+def int_riscv_tt_grevi
+    : DefaultAttrsIntrinsic<[llvm_i32_ty], [llvm_i32_ty, llvm_i32_ty],
+                            [IntrNoMem, IntrSpeculatable,
+                             ImmArg<ArgIndex<1>>]>;
+
+//===----------------------------------------------------------------------===//
 // May-Be-Operations
 
 let TargetPrefix = "riscv" in {

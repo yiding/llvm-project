@@ -215,8 +215,13 @@ public:
     return HasStdExtZbb || HasStdExtZbkb || HasVendorXTHeadBb;
   }
   bool hasREVLike() const {
-    return HasStdExtP || ((HasVendorXCVbitmanip || HasVendorXqcibm) && !IsRV64);
+    return HasStdExtP ||
+           ((HasVendorXCVbitmanip || HasVendorXqcibm || HasVendorXTTZbkb) &&
+            !IsRV64);
   }
+  bool hasBREV8() const { return HasStdExtZbkb || HasVendorXTTZbkb; }
+
+  bool hasVendorXTTTensix() const { return HasVendorXTTTensixBH; }
 
   bool hasBEXTILike() const { return HasStdExtZbs || HasVendorXTHeadBs; }
 
