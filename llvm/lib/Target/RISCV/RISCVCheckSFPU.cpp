@@ -279,7 +279,8 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
     return rejectSFPU(F);
   bool IsOptimized =
       TM.getOptLevel() != CodeGenOptLevel::None && !F.hasOptNone();
-  return SFPUChecker(F, IsOptimized).run();
+  bool Changed = SFPUChecker(F, IsOptimized).run();
+  return RISCVSFPU::lowerNamedRegisters(F) || Changed;
 }
 
 bool RISCVCheckSFPULegacy::runOnFunction(Function &F) {

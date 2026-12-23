@@ -630,6 +630,20 @@ def PseudoSFPLI_MERGE
     : Pseudo<(outs SFPR:$vd), (ins SFPR:$passthru, i32imm:$imm), []>,
       Sched<[WriteSTW]>;
 
+// These only tell the register allocator which register a value is in, see
+// llvm.riscv.tt.sfp.lreg.*. They stay until the end but aren't printed.
+let Predicates = [HasVendorXTTTensixBH], hasSideEffects = 1, mayLoad = 1,
+    mayStore = 1, Size = 0, isMeta = 1, hasNoSchedulingInfo = 1 in
+foreach Index = 0-7 in {
+defvar RC = !cast<RegisterClass>("SFPR" # Index);
+def PseudoSFPLREG_GET_L # Index : Pseudo<(outs RC:$vd), (ins), []>;
+let Constraints = "$vd = $vd_in" in {
+def PseudoSFPLREG_HOLD_L # Index : Pseudo<(outs RC:$vd), (ins RC:$vd_in), []>;
+def PseudoSFPLREG_TAKE_L # Index : Pseudo<(outs RC:$vd), (ins RC:$vd_in), []>;
+}
+def PseudoSFPLREG_KEEP_L # Index : Pseudo<(outs), (ins RC:$vd), []>;
+}
+
 class SFPUPat<dag pattern, dag result> : Pat<pattern, result> {
   let Predicates = [HasVendorXTTTensixBH];
 }
@@ -782,6 +796,10 @@ defm : SFPUMergePat<vt, (int_riscv_tt_sfp_stochrnd_rand
 
 defm : SFPUMergePat<vt, (int_riscv_tt_sfp_readconfig sfpu_uimm4:$vc),
                     PseudoSFPMOV_CONFIG, (PseudoSFPMOV_CONFIG $vc, 8)>;
+// Only from L8. RISCVCheckSFPU has replaced those of the other registers. This
+// copies all lanes, and is replaced by a use of the register where possible.
+def : SFPUPat<(vt (int_riscv_tt_sfp_readlreg sfpu_uimm4:$vc)),
+              (PseudoSFPMOV_CONFIG (vt (IMPLICIT_DEF)), $vc, 2)>;
 def : SFPUPat<(int_riscv_tt_sfp_writeconfig (vt SFPR:$l0), sfpu_uimm4:$dest,
                                             sfpu_uimm4:$mod),
               (PseudoSFPCONFIG $l0, $dest, $mod)>;

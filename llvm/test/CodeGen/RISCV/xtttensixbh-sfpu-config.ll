@@ -75,6 +75,50 @@ define void @write_immediate() nounwind {
   ret void
 }
 
+; A value read from L12 is that at the time of the readlreg, so it is copied if
+; L12 is written before it is used.
+define void @constants() nounwind {
+; CHECK-LABEL: constants:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 3, 7
+; CHECK-NEXT:    sfpload L1, 2, 3, 7
+; CHECK-NEXT:    sfpconfig 12, 0, 0
+; CHECK-NEXT:    sfpmov L2, L12, 2
+; CHECK-NEXT:    sfpmov L0, L1, 2
+; CHECK-NEXT:    sfpconfig 12, 0, 0
+; CHECK-NEXT:    sfpmul L0, L2, L12, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 0)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 2)
+  call void @llvm.riscv.tt.sfp.writeconfig.v32f32(<32 x float> %a, i32 12, i32 0)
+  %c = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 12)
+  call void @llvm.riscv.tt.sfp.writeconfig.v32f32(<32 x float> %b, i32 12, i32 0)
+  %d = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 12)
+  %e = call <32 x float> @llvm.riscv.tt.sfp.mul(<32 x float> %c, <32 x float> %d, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %e, i32 3, i32 7, i32 0)
+  ret void
+}
+
+; Unknown instructions could write it as well.
+define void @constants_push() nounwind {
+; CHECK-LABEL: constants_push:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 3, 7
+; CHECK-NEXT:    sfpmov L1, L13, 2
+; CHECK-NEXT:    .ttinsn 1157627905
+; CHECK-NEXT:    sfpmad L0, L0, L1, L13, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 0)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
+  call void @llvm.riscv.tt.push(i32 1157627905)
+  %c = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
+  %d = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %a, <32 x float> %b, <32 x float> %c, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %d, i32 3, i32 7, i32 0)
+  ret void
+}
+
 ; The minimum and maximum depend on the configuration.
 define void @swap() nounwind {
 ; CHECK-LABEL: swap:

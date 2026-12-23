@@ -325,6 +325,11 @@ static StringRef checkSFPUModifiers(unsigned IntNo,
       return Check(2, {IsImm});
     return IsImm ? Check(2, {1, 3, 5, 7}) : Check(2, {0, 2, 4, 6});
   }
+
+  case Intrinsic::riscv_tt_sfp_readlreg:
+    return isUInt<4>(Imm(0)) ? "" : "invalid SFPU register";
+  case Intrinsic::riscv_tt_sfp_writelreg:
+    return isUInt<3>(Imm(1)) ? "" : "invalid SFPU register";
   }
 }
 
@@ -630,6 +635,16 @@ bool RISCVDAGToDAGISel::trySelectSFPU(SDNode *Node) {
                                           Node->getValueType(0)),
                    0);
   };
+#define REGISTERS(NAME)                                                        \
+  {                                                                            \
+    RISCV::PseudoSFPLREG_##NAME##_L0, RISCV::PseudoSFPLREG_##NAME##_L1,        \
+        RISCV::PseudoSFPLREG_##NAME##_L2, RISCV::PseudoSFPLREG_##NAME##_L3,    \
+        RISCV::PseudoSFPLREG_##NAME##_L4, RISCV::PseudoSFPLREG_##NAME##_L5,    \
+        RISCV::PseudoSFPLREG_##NAME##_L6, RISCV::PseudoSFPLREG_##NAME##_L7     \
+  }
+  auto SelectMarker = [&](ArrayRef<unsigned> Opcodes) {
+    return Select(Opcodes[Ops.pop_back_val()->getAsZExtVal()]);
+  };
 
   switch (Node->getConstantOperandVal(FirstArg - 1)) {
   default:
@@ -646,5 +661,14 @@ bool RISCVDAGToDAGISel::trySelectSFPU(SDNode *Node) {
   case Intrinsic::riscv_tt_sfp_shft2_copy4_ror:
     Ops.insert(Ops.begin(), GetUndef());
     return Select(RISCV::PseudoSFPSHFT2_COPY4_ROR);
+  case Intrinsic::riscv_tt_sfp_lreg_get:
+    return SelectMarker(REGISTERS(GET));
+  case Intrinsic::riscv_tt_sfp_lreg_hold:
+    return SelectMarker(REGISTERS(HOLD));
+  case Intrinsic::riscv_tt_sfp_lreg_take:
+    return SelectMarker(REGISTERS(TAKE));
+  case Intrinsic::riscv_tt_sfp_lreg_keep:
+    return SelectMarker(REGISTERS(KEEP));
   }
+#undef REGISTERS
 }

@@ -61,6 +61,10 @@ Register getConstantReg(uint32_t Value);
 /// all bits. Return false if it isn't known or not all bits are written.
 bool getLoadImmValue(unsigned Mod, uint16_t Imm, uint32_t &Value);
 
+/// Replace the intrinsics that read and write registers by name by values that
+/// are fixed to these registers where that matters.
+bool lowerNamedRegisters(Function &F);
+
 /// Return the address of the Tensix instruction buffer. Storing an instruction
 /// there has the same effect as executing it with .ttinsn.
 SDValue getInstrBuf(const SDLoc &DL, SelectionDAG &DAG);
@@ -82,6 +86,13 @@ bool hasRunTimeImm(unsigned Opcode);
 /// is only known at run time is 0 there. Return false if MI isn't one.
 bool lowerToMCInst(const MachineInstr &MI, MCInst &OutMI,
                    const TargetInstrInfo &TII);
+
+/// Whether MI is one of PseudoSFPLREG_*, which are not real instructions.
+bool isRegisterMarker(const MachineInstr &MI);
+
+/// Check that the values described by PseudoSFPLREG_* are in their registers.
+/// Report an error if the register allocator had to move one of them.
+void checkRegisterMarkers(const MachineFunction &MF);
 
 /// Copy all lanes of an SFPU register, whether they are enabled or not.
 void copyPhysReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,

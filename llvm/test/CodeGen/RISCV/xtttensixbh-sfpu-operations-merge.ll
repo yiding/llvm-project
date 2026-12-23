@@ -457,6 +457,20 @@ define void @arecip_cond() nounwind {
   ret void
 }
 
+define void @readlreg() nounwind {
+; CHECK-LABEL: readlreg:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 20, 3, 7
+; CHECK-NEXT:    sfpmov L0, L12, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %old = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 20)
+  %r = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 12)
+  %m = call <32 x float> @llvm.riscv.tt.sfp.assign.lv.v32f32(<32 x float> %old, <32 x float> %r)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %m, i32 3, i32 7, i32 0)
+  ret void
+}
+
 declare <32 x float> @llvm.riscv.tt.sfp.abs.v32f32(<32 x float>, i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.arecip(<32 x float>, i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.arecip.cond(<32 x float>, <32 x i32>, i32 immarg)
@@ -477,6 +491,7 @@ declare <32 x i32> @llvm.riscv.tt.sfp.mul24(<32 x i32>, <32 x i32>, i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.muli(<32 x float>, i32, i32 immarg)
 declare <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32>)
 declare <32 x i32> @llvm.riscv.tt.sfp.readconfig.v32i32(i32 immarg)
+declare <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.setexp(<32 x float>, <32 x i32>, i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.setexp.i(<32 x float>, i32, i32 immarg)
 declare <32 x float> @llvm.riscv.tt.sfp.setman.i(<32 x float>, i32, i32 immarg)

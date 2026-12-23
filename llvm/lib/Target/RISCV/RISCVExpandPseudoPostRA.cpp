@@ -44,6 +44,12 @@ class RISCVExpandPseudoPostRAImpl final : public RISCVExpandPseudoImplBase {
                          MachineBasicBlock::iterator MBBI) const;
 };
 
+bool expandPseudos(MachineFunction &MF) {
+  if (MF.getSubtarget<RISCVSubtarget>().hasVendorXTTTensixBH())
+    RISCVSFPU::checkRegisterMarkers(MF);
+  return RISCVExpandPseudoPostRAImpl().run(MF);
+}
+
 class RISCVExpandPseudoPostRALegacy : public MachineFunctionPass {
 public:
   static char ID;
@@ -51,7 +57,7 @@ public:
   RISCVExpandPseudoPostRALegacy() : MachineFunctionPass(ID) {}
 
   bool runOnMachineFunction(MachineFunction &MF) override {
-    return RISCVExpandPseudoPostRAImpl().run(MF);
+    return expandPseudos(MF);
   }
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
@@ -227,7 +233,7 @@ FunctionPass *llvm::createRISCVExpandPseudoPostRALegacyPass() {
 PreservedAnalyses
 RISCVExpandPseudoPostRAPass::run(MachineFunction &MF,
                                  MachineFunctionAnalysisManager &MFAM) {
-  bool Changed = RISCVExpandPseudoPostRAImpl().run(MF);
+  bool Changed = expandPseudos(MF);
   if (!Changed)
     return PreservedAnalyses::all();
 

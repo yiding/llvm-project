@@ -384,6 +384,88 @@ void RISCVSFPU::diagnoseSpill(MachineBasicBlock &MBB,
 }
 
 namespace {
+enum class MarkerKind { None, Get, Hold, Take, Keep };
+} // namespace
+
+static MarkerKind getMarkerKind(unsigned Opcode) {
+#define MARKERS(KIND, NAME)                                                    \
+  case RISCV::PseudoSFPLREG_##NAME##_L0:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L1:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L2:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L3:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L4:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L5:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L6:                                       \
+  case RISCV::PseudoSFPLREG_##NAME##_L7:                                       \
+    return MarkerKind::KIND;
+  switch (Opcode) {
+  default:
+    return MarkerKind::None;
+    MARKERS(Get, GET)
+    MARKERS(Hold, HOLD)
+    MARKERS(Take, TAKE)
+    MARKERS(Keep, KEEP)
+  }
+#undef MARKERS
+}
+
+bool RISCVSFPU::isRegisterMarker(const MachineInstr &MI) {
+  return getMarkerKind(MI.getOpcode()) != MarkerKind::None;
+}
+
+void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  auto Diagnose = [&](unsigned Reg, const DebugLoc &DL) {
+    const Function &F = MF.getFunction();
+    F.getContext().diagnose(DiagnosticInfoRegAllocFailure(
+        "the value of L" + Twine(Reg) +
+            " can't stay in this register, because it is also needed for "
+            "another value",
+        F, DL));
+  };
+
+  for (const MachineBasicBlock &MBB : MF) {
+    // Which marker each register had last, without changes since then. At the
+    // start or after a call registers have the values that get takes.
+    MarkerKind Last[8];
+    std::fill(std::begin(Last), std::end(Last),
+              &MBB == &MF.front() ? MarkerKind::Get : MarkerKind::None);
+    for (const MachineInstr &MI : MBB) {
+      MarkerKind Kind = getMarkerKind(MI.getOpcode());
+      if (Kind != MarkerKind::None) {
+        unsigned Reg = MI.getOperand(0).getReg() - RISCV::LReg0;
+        if ((Kind == MarkerKind::Take && Last[Reg] != MarkerKind::Hold) ||
+            (Kind == MarkerKind::Get && Last[Reg] != MarkerKind::Get))
+          return Diagnose(Reg, MI.getDebugLoc());
+        Last[Reg] = Kind;
+        continue;
+      }
+      if (MI.isCall()) {
+        std::fill(std::begin(Last), std::end(Last), MarkerKind::Get);
+        continue;
+      }
+      for (unsigned Reg = 0; Reg != 8; ++Reg) {
+        if (!MI.modifiesRegister(RISCV::LReg0 + Reg, TRI))
+          continue;
+        if (Last[Reg] == MarkerKind::Keep)
+          return Diagnose(Reg, MI.getDebugLoc());
+        Last[Reg] = MarkerKind::None;
+      }
+    }
+  }
+}
+
+/// Whether MI could be an SFPU instruction that we don't know, which is written
+/// as a word or in inline assembly.
+static bool canBeSFPUInstr(const MachineInstr &MI) {
+  if (RISCVSFPU::getBaseInstr(MI.getOpcode()) ||
+      RISCVSFPU::isRegisterMarker(MI))
+    return false;
+  return MI.isCall() || MI.isInlineAsm() || MI.hasUnmodeledSideEffects() ||
+         (MI.mayStore() && MI.hasOrderedMemoryRef());
+}
+
+namespace {
 /// The scheduler tries not to use too many registers, but if it fails to do
 /// that the values can't be spilled. The programmer can only make a program fit
 /// if we keep the order of the SFPU instructions.
@@ -406,7 +488,7 @@ void SFPUOrderMutation::apply(ScheduleDAGInstrs *DAG) {
   SUnit *Last = nullptr;
   for (SUnit &SU : DAG->SUnits) {
     const MachineInstr &MI = *SU.getInstr();
-    if (!usesSFPU(MI, DAG->MRI))
+    if (!canBeSFPUInstr(MI) && !usesSFPU(MI, DAG->MRI))
       continue;
     if (Last)
       DAG->addEdge(&SU, SDep(Last, SDep::Artificial));
@@ -438,6 +520,7 @@ class RISCVSFPUConstants {
   void reload(Register Reg, MachineInstr &MI);
   void eraseConstant(Register Reg);
   bool useConstantRegs(MachineFunction &MF);
+  bool useReadOnlyRegs(MachineFunction &MF);
 
 public:
   bool run(MachineFunction &MF);
@@ -686,6 +769,39 @@ bool RISCVSFPUConstants::useConstantRegs(MachineFunction &MF) {
   return Changed;
 }
 
+/// Read L8 to L15 directly instead of a copy, which readlreg makes. L11 to L14
+/// can change, so only do that before the next instruction that might write
+/// them.
+bool RISCVSFPUConstants::useReadOnlyRegs(MachineFunction &MF) {
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : make_early_inc_range(MBB)) {
+      // The others read the configuration.
+      if (MI.getOpcode() != RISCV::PseudoSFPMOV_CONFIG ||
+          MI.getOperand(3).getImm() != MovAllLanes)
+        continue;
+      Register Reg = MI.getOperand(0).getReg();
+      MCRegister ReadOnlyReg = RISCV::LReg0 + MI.getOperand(2).getImm();
+      for (MachineInstr &Use :
+           make_range(std::next(MachineBasicBlock::iterator(MI)), MBB.end())) {
+        for (MachineOperand &MO : Use.all_uses())
+          if (MO.getReg() == Reg && canUseReadOnlyReg(MO, ReadOnlyReg, *TII)) {
+            MO.setReg(ReadOnlyReg);
+            MO.setIsKill(false);
+            Changed = true;
+          }
+        if (Use.modifiesRegister(ReadOnlyReg, TRI) || canBeSFPUInstr(Use))
+          break;
+      }
+      if (MRI->use_nodbg_empty(Reg)) {
+        eraseConstant(Reg);
+        Changed = true;
+      }
+    }
+  return Changed;
+}
+
 /// Remove the constant Reg, which is not used anymore.
 void RISCVSFPUConstants::eraseConstant(Register Reg) {
   MRI->markUsesInDebugValueAsUndef(Reg);
@@ -720,6 +836,7 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
     }
 
   Changed |= useConstantRegs(MF);
+  Changed |= useReadOnlyRegs(MF);
 
   computeLiveIn(MF);
   for (MachineBasicBlock &MBB : MF) {

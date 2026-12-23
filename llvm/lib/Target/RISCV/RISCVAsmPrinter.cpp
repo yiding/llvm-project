@@ -459,6 +459,8 @@ void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
     emitSFPURunTimeImm(*MI);
     return;
   }
+  if (RISCVSFPU::isRegisterMarker(*MI))
+    return;
 
   switch (MI->getOpcode()) {
   case RISCV::PseudoTAILX7: {

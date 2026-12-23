@@ -37,3 +37,39 @@ define void @f() nounwind {
   call void @__llvm_riscv_tt_sfp_store_v32i32(ptr %r, i32 4, i32 7, i32 0)
   ret void
 }
+
+; Several results, run-time immediates, and named registers.
+
+%pair = type { <32 x float>, <32 x float> }
+declare void @__llvm_riscv_tt_sfp_load_v32f32(ptr sret(<32 x float>), i32, i32, i32)
+declare void @__llvm_riscv_tt_sfp_swap_v32f32(ptr sret(%pair), ptr, ptr, i32)
+declare void @__llvm_riscv_tt_sfp_readlreg_v32f32(ptr sret(<32 x float>), i32)
+declare void @__llvm_riscv_tt_sfp_writelreg_v32f32(ptr, i32)
+declare void @__llvm_riscv_tt_sfp_writeconfig_i(i32, i32, i32)
+declare void @__llvm_riscv_tt_sfp_nop()
+
+; CHECK-LABEL: g:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpconfig 15, 256, 1
+; CHECK-NEXT:    slli a0, a0, 19
+; CHECK-NEXT:    srli a0, a0, 19
+; CHECK-NEXT:    lui a1, 1048128
+; CHECK-NEXT:    lui a2, 459070 # sfpload L1, 0, 3, 7, with immediate a0
+; CHECK-NEXT:    add a2, a2, a0
+; CHECK-NEXT:    sw a2, 0(a1)
+; CHECK-NEXT:    sfpswap L1, L0, 1
+; CHECK-NEXT:    sfpnop
+; CHECK-NEXT:    ret
+define void @g(i32 %x) nounwind {
+  %a = alloca <32 x float>
+  %b = alloca <32 x float>
+  %r = alloca %pair
+  call void @__llvm_riscv_tt_sfp_writeconfig_i(i32 256, i32 15, i32 1)
+  call void @__llvm_riscv_tt_sfp_load_v32f32(ptr sret(<32 x float>) %a, i32 3, i32 7, i32 %x)
+  call void @__llvm_riscv_tt_sfp_readlreg_v32f32(ptr sret(<32 x float>) %b, i32 0)
+  call void @__llvm_riscv_tt_sfp_swap_v32f32(ptr sret(%pair) %r, ptr %a, ptr %b, i32 1)
+  %max = getelementptr %pair, ptr %r, i32 0, i32 1
+  call void @__llvm_riscv_tt_sfp_nop()
+  call void @__llvm_riscv_tt_sfp_writelreg_v32f32(ptr %max, i32 0)
+  ret void
+}

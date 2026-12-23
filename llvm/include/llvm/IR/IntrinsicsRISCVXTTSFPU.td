@@ -395,7 +395,7 @@ def int_riscv_tt_sfp_readconfig
 // void writeconfig(V value, i32 destination, i32 modifier)
 // void writeconfig.i(i32 immediate, i32 destination, i32 modifier)
 // The destinations are those of readconfig except 9, and the registers L12 to
-// L14. The modifier is 0, or for 8 and 15 also 2, 4 or 6
+// L14, which readlreg reads. The modifier is 0, or for 8 and 15 also 2, 4 or 6
 // to combine the value with the old one by or, and or xor. For an immediate, 0
 // to 65535, it is one more. The immediate can't be used for an instruction
 // template, and sets L12 to L14 to their default values. Values use only the
@@ -416,6 +416,49 @@ def int_riscv_tt_sfp_writeconfig_i
 // An sfpnop at this place among the operations that access state, including
 // llvm.riscv.tt.push.
 def int_riscv_tt_sfp_nop : RISCVSFPUState<[], []>;
+
+//===----------------------------------------------------------------------===//
+// Registers by name
+//===----------------------------------------------------------------------===//
+
+// void writelreg(V value, i32 register), 0 to 7
+// V readlreg(i32 register), 0 to 15
+//
+// These connect values with SFPU instructions that the compiler doesn't know,
+// from llvm.riscv.tt.push or inline assembly, and with the functions that run
+// before and after this one.
+//
+// A register is reserved from writelreg to the last readlreg that can follow,
+// or to the end of the function if there is none. During that time it holds the
+// value at each unknown instruction, which may change it. A readlreg without an
+// earlier writelreg reserves the register from the start of the function. A
+// call that is not inlined ends the reservation; a later readlreg returns what
+// the function left in the register.
+//
+// Registers that are not reserved can be used for other values at any time, so
+// unknown instructions must only change reserved ones or those without a value.
+def int_riscv_tt_sfp_writelreg
+    : RISCVSFPUState<[], [llvm_anyvector_ty, llvm_i32_ty],
+                     SFPUImm<1, 0, 7>.Props>;
+def int_riscv_tt_sfp_readlreg
+    : RISCVSFPUState<[llvm_anyvector_ty], [llvm_i32_ty],
+                     SFPUImm<0, 0, 15>.Props>;
+
+// What RISCVCheckSFPU makes from these, only for use in code generation. No
+// instruction is needed for them. The value is in the given register at:
+// - get: the start of the function, or after a call
+// - hold: writelreg, or before an unknown instruction
+// - take: after an unknown instruction
+// - keep: the end of the function, or before a call
+def int_riscv_tt_sfp_lreg_get
+    : RISCVSFPUState<[llvm_v32i32_ty], [llvm_i32_ty], SFPUImm<0, 0, 7>.Props>;
+foreach op = ["hold", "take"] in
+def int_riscv_tt_sfp_lreg_ # op
+    : RISCVSFPUState<[llvm_v32i32_ty], [llvm_v32i32_ty, llvm_i32_ty],
+                     SFPUImm<1, 0, 7>.Props>;
+def int_riscv_tt_sfp_lreg_keep
+    : RISCVSFPUState<[], [llvm_v32i32_ty, llvm_i32_ty],
+                     SFPUImm<1, 0, 7>.Props>;
 
 //===----------------------------------------------------------------------===//
 // Lane flags

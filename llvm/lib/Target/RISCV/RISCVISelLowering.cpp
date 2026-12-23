@@ -31183,6 +31183,15 @@ RISCVTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
     }
   }
 
+  // SFPU registers, which are mostly useful as clobbers.
+  if (Subtarget.hasVendorXTTTensixBH()) {
+    StringRef Name = Constraint;
+    unsigned Reg;
+    if (Name.consume_front_insensitive("{L") && Name.consume_back("}") &&
+        !Name.getAsInteger(10, Reg) && Reg < 16)
+      return std::make_pair(RISCV::LReg0 + Reg, &RISCV::SFPRAnyRegClass);
+  }
+
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
 }
 
