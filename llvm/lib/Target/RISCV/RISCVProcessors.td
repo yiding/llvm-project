@@ -788,7 +788,8 @@ def TENSTORRENT_ASCALON_XG : RISCVProcessorModel<"tt-ascalon-xg",
 // for those which can push instructions to the Tensix coprocessor.
 //
 // None of these have exceptions, so traps have to use ebreak. There is no lr/sc,
-// so atomics which are not a single load, store or AMO are errors.
+// so atomics which are not a single load, store or AMO are errors. AMOs only work
+// on L1, and not on the local data memory with the stack and global variables.
 // The encoding space for C is used by Tensix instructions. GCC does not list
 // Zihintpause, but allows its builtin, which firmware uses.
 // Kernels are linked for one address and then run anywhere, while their data
@@ -799,6 +800,7 @@ defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureStdExtM,
                                FeatureForcedAtomics,
                                FeatureNoAtomicLibcalls,
+                               FeatureNoAMOOnLocalData,
                                FeatureTrapWithEBreak,
                                FeatureFunctionRelativeJumpTables];
 

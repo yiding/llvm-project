@@ -779,7 +779,24 @@ for instance because only one core accesses it, can call them by name, or turn
 the errors back into the usual calls with the `-no-atomic-libcalls` feature.
 
 AMOs only work on L1 memory. On a core's local data memory, which holds the stack
-and normally global variables, the core hangs. The compiler does not check this.
+and all global variables with Tenstorrent's linker scripts, they hang the core.
+Other cores do not access that memory, so with the `no-amo-on-local-data` feature,
+which these CPUs have by default, all atomic operations on a global variable or a
+stack object are done with plain loads and stores. This includes compare-and-swap
+and the other operations above. They then don't act as a fence for other memory.
+
+- A variable with an explicit section other than `.data`, `.bss`, `.rodata` and
+  their variants is assumed to be in L1.
+- It is an error if the variable is only declared, if the address could be of a
+  local object or something else, or if there are functions with the `interrupt`
+  attribute in the module, since a handler could run between the load and the
+  store. Handlers in another module are not noticed.
+- If the compiler cannot see what an address points to, for example in a function
+  that takes a pointer and is not inlined, it uses an AMO, and nothing warns of
+  the hang. This is common without optimization.
+
+Use `-no-amo-on-local-data` if a linker script puts ordinary global variables in
+memory that is shared with other cores.
 
 ## `ebreak` on Tenstorrent Baby Cores
 

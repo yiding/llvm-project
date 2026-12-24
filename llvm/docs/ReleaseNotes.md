@@ -500,6 +500,9 @@ Makes programs 10x faster by doing Special New Thing.
   `no-atomic-libcalls` feature controls this.
 * Added the `tt-fix-ebreak` feature, on by default for `tt-bh` and
   `tt-bh-tensix`, which puts nops after `ebreak`, so that a debugger can resume.
+* Atomic operations on global variables and stack objects use plain loads and
+  stores for `tt-bh` and `tt-bh-tensix`, where AMO instructions on this memory
+  hang the core. The new `no-amo-on-local-data` feature controls this.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

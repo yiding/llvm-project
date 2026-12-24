@@ -107,6 +107,7 @@
 ; CHECK-NEXT:   log-vrgather                     - Has vrgather.vv with LMUL*log2(LMUL) latency
 ; CHECK-NEXT:   m                                - 'M' (Integer Multiplication and Division).
 ; CHECK-NEXT:   mips-p8700                       - MIPS p8700 processor.
+; CHECK-NEXT:   no-amo-on-local-data                 - With forced-atomics, don't use AMO instructions on global variables and the stack, which are in memory that is private to the core and where AMOs hang.
 ; CHECK-NEXT:   no-atomic-libcalls               - With forced-atomics, report an error for atomic operations which need a __sync_* or __atomic_* function.
 ; CHECK-NEXT:   no-default-unroll                - Disable default unroll preference.
 ; CHECK-NEXT:   no-sink-splat-operands           - Disable sink splat operands to enable .vx, .vf,.wx, and .wf instructions.

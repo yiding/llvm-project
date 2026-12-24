@@ -2159,6 +2159,13 @@ def FeatureNoAtomicLibcalls : SubtargetFeature<
     "With forced-atomics, report an error for atomic operations which need a "
     "__sync_* or __atomic_* function">;
 
+// Only the core itself can access this memory, so plain loads and stores are as
+// good. See RISCVCheckAtomics.cpp.
+def FeatureNoAMOOnLocalData : SubtargetFeature<
+    "no-amo-on-local-data", "HasNoAMOOnLocalData", "true",
+    "With forced-atomics, don't use AMO instructions on global variables and the "
+    "stack, which are in memory that is private to the core and where AMOs hang">;
+
 // The RISC-V Unprivileged Architecture - ISA Volume 1 (Version: 20250508)
 // [https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf]
 // in section 13.3. Eventual Success of Store-Conditional Instructions, defines
