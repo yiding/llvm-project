@@ -39,9 +39,8 @@ define void @not_overwritten() nounwind {
 ; CHECK-NEXT:    sfploadi L1, 16256, 0
 ; CHECK-NEXT:    sfpiadd L1, L0, 0, 6
 ; CHECK-NEXT:    sfpstore L1, 0, 4, 7
-; CHECK-NEXT:    sfploadi L1, 0, 2
-; CHECK-NEXT:    sfpiadd L1, L0, 0, 6
-; CHECK-NEXT:    sfpstore L1, 0, 4, 7
+; CHECK-NEXT:    sfpiadd L0, L0, 0, 5
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
 ; CHECK-NEXT:    ret
   %a = call <32 x i32> @llvm.riscv.tt.sfp.load(i32 4, i32 7, i32 0)
   %c1 = call <32 x i32> @llvm.riscv.tt.sfp.loadi(i32 0, i32 16256)

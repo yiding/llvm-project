@@ -175,8 +175,7 @@ class LaneFlags {
   void removeUnobservedOldValues();
   bool foldMerge(IntrinsicInst &Assign);
   void foldConstants();
-  void foldImmediate(IntrinsicInst &II);
-  void foldIntegerImmediate(IntrinsicInst &II);
+  bool foldImmediates();
   void combineArithmetic();
   void lowerMerges();
   void lowerTiedOperands();
@@ -653,6 +652,16 @@ static std::optional<uint32_t> getSplatConstant(Value *V) {
   switch (II->getIntrinsicID()) {
   default:
     return std::nullopt;
+  case Intrinsic::riscv_tt_sfp_splat:
+    return GetInt(0);
+  case Intrinsic::riscv_tt_sfp_loadi: {
+    std::optional<uint32_t> Imm = GetInt(1);
+    uint32_t Result;
+    if (!Imm || !isUInt<16>(*Imm) ||
+        !getLoadImmValue(getImm(*II, 0), *Imm, Result))
+      return std::nullopt;
+    return Result;
+  }
   case Intrinsic::riscv_tt_sfp_cc_splat:
     if (!isa<UndefValue>(II->getArgOperand(0)))
       return std::nullopt;
@@ -1766,80 +1775,154 @@ Value *RISCVSFPU::combineMultiplyAdd(IntrinsicInst &II, IRBuilderBase &B) {
   return New;
 }
 
+/// Return the number of the first operand after the old value, which only the
+/// operations that depend on the lane flags have.
+static unsigned getFirstOperand(Intrinsic::ID ID) {
+  return getSFPUCCIntrinsicInfo(ID) ||
+         ID == Intrinsic::riscv_tt_sfp_cc_iadd_setcc;
+}
+
+/// Replace II by the intrinsic ID, or by the one that is the same but depends
+/// on the lane flags if II does, with other operands after the old value. The
+/// constant isn't needed any more.
+static void replaceByImmediate(IntrinsicInst &II, Intrinsic::ID ID,
+                               ArrayRef<Value *> Operands, Value *Constant) {
+  SmallVector<Value *, 5> Args;
+  if (getFirstOperand(II.getIntrinsicID())) {
+    Args.push_back(II.getArgOperand(0));
+    if (II.getIntrinsicID() == Intrinsic::riscv_tt_sfp_cc_iadd_setcc)
+      ID = Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc;
+    else
+      ID = lookupSFPUCCIntrinsicByAllLanes(ID)->CC;
+  }
+  Args.append(Operands.begin(), Operands.end());
+  IRBuilder<> B(&II);
+  II.replaceAllUsesWith(B.CreateIntrinsic(ID, {}, Args));
+  II.eraseFromParent();
+  RecursivelyDeleteTriviallyDeadInstructions(Constant);
+}
+
 /// Replace an sfpadd or sfpmul of a constant by an sfpaddi or sfpmuli. These
 /// compute the same, but the constant doesn't need a register.
-void LaneFlags::foldImmediate(IntrinsicInst &II) {
-  const bool IsMul = II.getIntrinsicID() == Intrinsic::riscv_tt_sfp_cc_mul;
-  const unsigned Mod = getImm(II, 3);
+static bool foldFloatImmediate(IntrinsicInst &II) {
+  const Intrinsic::ID ID = II.getIntrinsicID();
+  const bool IsMul =
+      ID == Intrinsic::riscv_tt_sfp_cc_mul || ID == Intrinsic::riscv_tt_sfp_mul;
+  const unsigned First = getFirstOperand(ID);
+  const unsigned Mod = getImm(II, First + 2);
   if (Mod & ~3)
-    return;
-  for (unsigned Arg : {2, 1}) {
-    Value *Constant = II.getArgOperand(Arg);
-    Value *Other = II.getArgOperand(3 - Arg);
+    return false;
+  for (unsigned Arg : {1, 0}) {
+    Value *Constant = II.getArgOperand(First + Arg);
+    Value *Other = II.getArgOperand(First + 1 - Arg);
     std::optional<uint32_t> Value = getSplatConstant(Constant);
     if (!Value || (*Value & 0xffff) || getConstantReg(*Value) ||
         getSplatConstant(Other))
       continue;
     // The other operand is overwritten. If it's still needed, that costs a
-    // copy, which is as good as loading the constant, but not better.
-    if (!hasOneUse(stripBitCasts(Other)) && !hasOneUse(stripBitCasts(Constant)))
+    // copy, which is as good as loading the constant, but not better, and worse
+    // if the constant is only loaded once before a loop.
+    const auto *Load = cast<Instruction>(stripBitCasts(Constant));
+    if (!hasOneUse(stripBitCasts(Other)) &&
+        (!hasOneUse(Load) ||
+         (First == 0 && Load->getParent() != II.getParent())))
       continue;
     // An sfpmul can only negate the product.
-    const unsigned NegConstant = Mod >> (IsMul ? 0 : Arg - 1) & 1;
-    const unsigned NegOther = IsMul ? 0 : Mod >> (2 - Arg) & 1;
+    const unsigned NegConstant = Mod >> (IsMul ? 0 : Arg) & 1;
+    const unsigned NegOther = IsMul ? 0 : Mod >> (1 - Arg) & 1;
     // An sfpaddi could negate Other, but the simulators don't all have that.
     if (NegOther || (IsMul && (Mod & 2)))
       continue;
     IRBuilder<> B(&II);
-    II.replaceAllUsesWith(B.CreateIntrinsic(
-        IsMul ? Intrinsic::riscv_tt_sfp_cc_muli
-              : Intrinsic::riscv_tt_sfp_cc_addi,
-        {},
-        {II.getArgOperand(0), Other,
-         B.getInt32((*Value ^ NegConstant << 31) >> 16), B.getInt32(0)}));
-    II.eraseFromParent();
-    RecursivelyDeleteTriviallyDeadInstructions(Constant);
-    return;
+    replaceByImmediate(
+        II, IsMul ? Intrinsic::riscv_tt_sfp_muli : Intrinsic::riscv_tt_sfp_addi,
+        {Other, B.getInt32((*Value ^ NegConstant << 31) >> 16), B.getInt32(0)},
+        Constant);
+    return true;
   }
+  return false;
 }
 
-/// Use a small constant as the immediate of an addition or shift. Unlike the
-/// forms with two registers, these don't overwrite an operand.
-void LaneFlags::foldIntegerImmediate(IntrinsicInst &II) {
-  const Intrinsic::ID ID = II.getIntrinsicID();
-  const bool IsShift = ID == Intrinsic::riscv_tt_sfp_cc_shft;
-  const unsigned Mod = getImm(II, 3);
-  const bool IsSub = !IsShift && (Mod & 2);
-  for (unsigned Arg : {2, 1}) {
-    // Only an addition can swap its operands.
-    if (Arg == 1 && (IsShift || IsSub))
-      break;
-    Value *Constant = II.getArgOperand(Arg);
-    std::optional<uint32_t> Value = getSplatConstant(Constant);
-    if (!Value)
-      continue;
-    const int64_t Imm =
-        static_cast<int64_t>(static_cast<int32_t>(*Value)) * (IsSub ? -1 : 1);
-    if (!isInt<12>(Imm))
-      continue;
-    Intrinsic::ID NewID;
-    unsigned NewMod = (Mod & ~2) | 1;
-    if (IsShift) {
-      NewID = Intrinsic::riscv_tt_sfp_cc_shft_i;
-      NewMod = Mod | 5;
-    } else if (ID == Intrinsic::riscv_tt_sfp_cc_iadd) {
-      NewID = Intrinsic::riscv_tt_sfp_cc_iadd_i;
-    } else {
-      NewID = Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc;
+/// Use a constant as the immediate of II if there is such a form, which doesn't
+/// need a register for it. Unlike the forms with two registers, those for
+/// integers and fields don't overwrite an operand.
+static bool foldImmediate(IntrinsicInst &II) {
+  const unsigned First = getFirstOperand(II.getIntrinsicID());
+  IRBuilder<> B(&II);
+  std::optional<uint32_t> K;
+  auto Replace = [&](Intrinsic::ID ID, unsigned ConstantArg, int64_t Imm,
+                     ArrayRef<Value *> Modifiers) {
+    SmallVector<Value *, 4> Operands = {
+        II.getArgOperand(First + 1 - ConstantArg), B.getInt32(Imm)};
+    Operands.append(Modifiers.begin(), Modifiers.end());
+    replaceByImmediate(II, ID, Operands, II.getArgOperand(First + ConstantArg));
+    return true;
+  };
+  auto GetConstant = [&](unsigned Arg) {
+    K = getSplatConstant(II.getArgOperand(First + Arg));
+    return K.has_value();
+  };
+
+  switch (II.getIntrinsicID()) {
+  default:
+    return false;
+  case Intrinsic::riscv_tt_sfp_add:
+  case Intrinsic::riscv_tt_sfp_cc_add:
+  case Intrinsic::riscv_tt_sfp_mul:
+  case Intrinsic::riscv_tt_sfp_cc_mul:
+    return foldFloatImmediate(II);
+  case Intrinsic::riscv_tt_sfp_iadd:
+  case Intrinsic::riscv_tt_sfp_cc_iadd:
+  case Intrinsic::riscv_tt_sfp_cc_iadd_setcc: {
+    const unsigned Mod = getImm(II, First + 2);
+    const bool IsSub = Mod & 2;
+    for (unsigned Arg : {1, 0}) {
+      // Only an addition can swap its operands.
+      if ((Arg == 0 && IsSub) || !GetConstant(Arg))
+        continue;
+      const int64_t Imm = SignExtend64<32>(*K) * (IsSub ? -1 : 1);
+      if (isInt<12>(Imm))
+        return Replace(Intrinsic::riscv_tt_sfp_iadd_i, Arg, Imm,
+                       B.getInt32((Mod & ~2) | 1));
     }
-    IRBuilder<> B(&II);
-    II.replaceAllUsesWith(
-        B.CreateIntrinsic(NewID, {},
-                          {II.getArgOperand(0), II.getArgOperand(3 - Arg),
-                           B.getInt32(Imm), B.getInt32(NewMod)}));
-    II.eraseFromParent();
-    RecursivelyDeleteTriviallyDeadInstructions(Constant);
-    return;
+    return false;
+  }
+  case Intrinsic::riscv_tt_sfp_shft:
+  case Intrinsic::riscv_tt_sfp_cc_shft:
+    return GetConstant(1) && isInt<12>(SignExtend64<32>(*K)) &&
+           Replace(Intrinsic::riscv_tt_sfp_shft_i, 1, SignExtend64<32>(*K),
+                   B.getInt32(getImm(II, First + 2) | 5));
+  case Intrinsic::riscv_tt_sfp_setexp:
+  case Intrinsic::riscv_tt_sfp_cc_setexp:
+    // Modifier 2 takes the exponent field of the operand.
+    return GetConstant(1) &&
+           Replace(Intrinsic::riscv_tt_sfp_setexp_i, 1,
+                   (getImm(II, First + 2) == 2 ? *K >> 23 : *K) & 0xff,
+                   B.getInt32(1));
+  case Intrinsic::riscv_tt_sfp_setman:
+  case Intrinsic::riscv_tt_sfp_cc_setman:
+    // The immediate is the upper 12 of 23 bits.
+    return GetConstant(1) && !(*K & 0x7ff) &&
+           Replace(Intrinsic::riscv_tt_sfp_setman_i, 1, *K >> 11 & 0xfff,
+                   B.getInt32(1));
+  case Intrinsic::riscv_tt_sfp_setsgn:
+  case Intrinsic::riscv_tt_sfp_cc_setsgn:
+    return GetConstant(1) && Replace(Intrinsic::riscv_tt_sfp_setsgn_i, 1,
+                                     *K >> 31, B.getInt32(1));
+  case Intrinsic::riscv_tt_sfp_stochrnd_descale:
+  case Intrinsic::riscv_tt_sfp_cc_stochrnd_descale:
+  case Intrinsic::riscv_tt_sfp_stochrnd_descale_rand:
+  case Intrinsic::riscv_tt_sfp_cc_stochrnd_descale_rand: {
+    const Intrinsic::ID ID = II.getIntrinsicID();
+    const bool IsRand = ID == Intrinsic::riscv_tt_sfp_stochrnd_descale_rand ||
+                        ID == Intrinsic::riscv_tt_sfp_cc_stochrnd_descale_rand;
+    return GetConstant(1) && *K < 32 &&
+           Replace(IsRand ? Intrinsic::riscv_tt_sfp_stochrnd_descale_i_rand
+                          : Intrinsic::riscv_tt_sfp_stochrnd_descale_i,
+                   1, *K,
+                   {B.getInt32(getImm(II, First + 2) | 8),
+                    II.getArgOperand(First + 3)});
+  }
   }
 }
 
@@ -1854,13 +1937,6 @@ void LaneFlags::combineArithmetic() {
   };
   for (BasicBlock &BB : F)
     for (Instruction &I : make_early_inc_range(BB)) {
-      const Intrinsic::ID ID = getIntrinsicID(&I);
-      if (ID == Intrinsic::riscv_tt_sfp_cc_iadd ||
-          ID == Intrinsic::riscv_tt_sfp_cc_iadd_setcc ||
-          ID == Intrinsic::riscv_tt_sfp_cc_shft) {
-        foldIntegerImmediate(cast<IntrinsicInst>(I));
-        continue;
-      }
       auto *II = dyn_cast<IntrinsicInst>(&I);
       if (!II)
         continue;
@@ -1871,11 +1947,16 @@ void LaneFlags::combineArithmetic() {
 
   // An sfpmad with a constant is better than an sfpmul and an sfpaddi, so do
   // this only with what is left.
+  foldImmediates();
+}
+
+bool LaneFlags::foldImmediates() {
+  bool Changed = false;
   for (BasicBlock &BB : F)
     for (Instruction &I : make_early_inc_range(BB))
-      if (getIntrinsicID(&I) == Intrinsic::riscv_tt_sfp_cc_add ||
-          getIntrinsicID(&I) == Intrinsic::riscv_tt_sfp_cc_mul)
-        foldImmediate(cast<IntrinsicInst>(I));
+      if (auto *II = dyn_cast<IntrinsicInst>(&I))
+        Changed |= foldImmediate(*II);
+  return Changed;
 }
 
 /// Make sure that the old value of an operation that overwrites an operand is
@@ -1983,10 +2064,11 @@ bool LaneFlags::run() {
   };
 
   if (!checkKinds()) {
+    const bool Changed = IsOptimized && !HasError && foldImmediates();
     // Without any change of the flags, instruction selection can handle merges
     // by itself, and has more freedom to do so.
     if (!HasMerge || none_of(instructions(F), CanChange))
-      return false;
+      return Changed;
     lowerMerges();
     lowerTiedOperands();
     F.addFnAttr(LaneFlagsAttr, "all-lanes");

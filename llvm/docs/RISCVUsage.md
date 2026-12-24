@@ -957,6 +957,9 @@ It becomes `sfpsetcc`, `sfpiadd` and `sfpencc`. Some things are good to know:
   instructions that belong to earlier masks. The same is true for functions that
   are not inlined: all lanes are enabled when they are called.
 - Loops and variables need optimization, as for all SFPU code.
+- An operand made by `splat` from a constant becomes the immediate of the
+  instruction where there is such a form, also without masks: for `iadd`, `shft`,
+  `setexp`, `setman`, `setsgn`, `mul`, `add` and `stochrnd.descale`.
 
 ## `ebreak` on Tenstorrent Baby Cores
 
