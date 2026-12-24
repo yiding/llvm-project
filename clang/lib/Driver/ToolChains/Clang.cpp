@@ -6270,7 +6270,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
           << A->getSpelling() << RawTriple.str();
   }
 
-  if (Arg *A = Args.getLastArg(options::OPT_Wframe_larger_than_EQ)) {
+  if (Arg *A = Args.getLastArg(options::OPT_Wframe_larger_than_EQ,
+                               options::OPT_Werror_stack_usage_EQ)) {
     StringRef V = A->getValue(), V1 = V;
     unsigned Size;
     if (V1.consumeInteger(10, Size) || !V1.empty())
@@ -6278,6 +6279,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
           << V << A->getOption().getName();
     else
       CmdArgs.push_back(Args.MakeArgString("-fwarn-stack-size=" + V));
+    if (A->getOption().matches(options::OPT_Werror_stack_usage_EQ))
+      CmdArgs.push_back("-Werror=frame-larger-than");
   }
 
   Args.addOptOutFlag(CmdArgs, options::OPT_fjump_tables,

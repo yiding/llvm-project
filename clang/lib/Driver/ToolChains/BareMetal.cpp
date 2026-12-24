@@ -636,8 +636,12 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   for (const auto &LibPath : TC.getLibraryPaths())
     CmdArgs.push_back(Args.MakeArgString(llvm::Twine("-L", LibPath)));
 
-  if (auto LTO = TC.getLTOMode(Args); LTO != LTOK_None)
+  if (auto LTO = TC.getLTOMode(Args); LTO != LTOK_None) {
     addLTOOptions(TC, Args, CmdArgs, Output, Inputs, LTO == LTOK_Thin);
+    // Frame sizes are only known now, and the linker reports them as warnings.
+    if (Args.hasArg(options::OPT_Werror_stack_usage_EQ))
+      CmdArgs.push_back("--fatal-warnings");
+  }
 
   AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
   TC.addProfileRTLibs(Args, CmdArgs);

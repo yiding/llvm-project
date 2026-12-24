@@ -4909,6 +4909,10 @@ def Wlarger_than_ : Joined<["-"], "Wlarger-than-">, Alias<Wlarger_than_EQ>;
 def Wframe_larger_than_EQ : Joined<["-"], "Wframe-larger-than=">, Group<W_value_Group>,
                             Visibility<[ClangOption, CC1Option]>;
 def Wframe_larger_than : Flag<["-"], "Wframe-larger-than">, Alias<Wframe_larger_than_EQ>;
+// GCC's -Wstack-usage= is about the frame of a single function too, plus
+// dynamic allocations.
+def Wstack_usage_EQ : Joined<["-"], "Wstack-usage=">, Alias<Wframe_larger_than_EQ>;
+def Werror_stack_usage_EQ : Joined<["-"], "Werror=stack-usage=">, Group<W_value_Group>;
 
 def : Flag<["-"], "fterminated-vtables">, Alias<fapple_kext>;
 defm threadsafe_statics : BoolFOption<"threadsafe-statics",
