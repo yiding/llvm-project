@@ -838,3 +838,38 @@ define void @operands() nounwind {
   call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
   ret void
 }
+
+; %x is compared twice, the second time with more lanes enabled. So its operand
+; can't be computed where the lanes of the first comparison are left.
+define void @operand_shared() nounwind {
+; CHECK-LABEL: operand_shared:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpload L2, 4, 4, 7
+; CHECK-NEXT:    sfpmov L3, L1, 2
+; CHECK-NEXT:    sfpiadd L3, L0, 0, 4
+; CHECK-NEXT:    sfpgt L2, L1, 0, 1
+; CHECK-NEXT:    sfpgt L0, L3, 0, 1
+; CHECK-NEXT:    sfpstore L0, 6, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    sfpgt L0, L3, 0, 1
+; CHECK-NEXT:    sfpstore L1, 6, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 2)
+  %c = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 4)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  %p = call <32 x i32> @llvm.riscv.tt.sfp.cc.iadd(<32 x i32> poison, <32 x i32> %a, <32 x i32> %b, i32 4)
+  %x = call i32 @llvm.riscv.tt.sfp.cc.cmp.v32i32(<32 x i32> %p, <32 x i32> %a, i32 48)
+  %y = call i32 @llvm.riscv.tt.sfp.cc.cmp.v32i32(<32 x i32> %b, <32 x i32> %c, i32 48)
+  %t = call i32 @llvm.riscv.tt.sfp.cc.logic(i32 %y, i32 %x, i32 0)
+  call void @llvm.riscv.tt.sfp.cc.apply(i32 %t)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 6)
+  call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10)
+  call void @llvm.riscv.tt.sfp.cc.apply(i32 %x)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 6)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  ret void
+}

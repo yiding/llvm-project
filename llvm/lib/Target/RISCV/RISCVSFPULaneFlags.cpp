@@ -81,6 +81,8 @@ struct Condition {
   Comparison Cmp = LT;
   ComparisonType Type = Int;
   Value *A = nullptr, *B = nullptr;
+  /// The comparison is done in more than one place.
+  bool IsShared = false;
   std::vector<Condition> Children;
 };
 
@@ -156,7 +158,7 @@ class LaneFlags {
   template <typename Fn> void forEachInst(Fn Visit);
 
   bool checkKinds();
-  bool getCondition(Value *V, bool IsNegated, Condition &Out,
+  bool getCondition(Value *V, bool IsNegated, bool IsShared, Condition &Out,
                     unsigned &Size) const;
   void lowerConditions();
   void checkState();
@@ -656,8 +658,8 @@ static std::optional<uint32_t> getSplatConstant(Value *V) {
 
 /// Take V, the result of cc.cmp or cc.logic, apart. Return false if it is
 /// something else.
-bool LaneFlags::getCondition(Value *V, bool IsNegated, Condition &Out,
-                             unsigned &Size) const {
+bool LaneFlags::getCondition(Value *V, bool IsNegated, bool IsShared,
+                             Condition &Out, unsigned &Size) const {
   auto *II = dyn_cast<IntrinsicInst>(V);
   // This also limits the time if many operands are used twice.
   if (!II || ++Size > 256)
@@ -674,19 +676,22 @@ bool LaneFlags::getCondition(Value *V, bool IsNegated, Condition &Out,
     Out.Type = static_cast<ComparisonType>(Mod >> 4);
     Out.A = II->getArgOperand(0);
     Out.B = II->getArgOperand(1);
+    Out.IsShared = IsShared || !II->hasOneUser();
     return true;
   }
   if (II->getIntrinsicID() != Intrinsic::riscv_tt_sfp_cc_logic)
     return false;
   const unsigned Operation = getImm(*II, 2);
+  IsShared |= !II->hasOneUser();
   if (Operation >= 2)
     return getCondition(II->getArgOperand(0), IsNegated != (Operation == 2),
-                        Out, Size);
+                        IsShared, Out, Size);
+  IsShared |= II->getArgOperand(0) == II->getArgOperand(1);
 
   Out.Kind = (Operation == 0) != IsNegated ? Condition::And : Condition::Or;
   for (Value *Arg : {II->getArgOperand(0), II->getArgOperand(1)}) {
     Condition Child;
-    if (!getCondition(Arg, IsNegated, Child, Size))
+    if (!getCondition(Arg, IsNegated, IsShared, Child, Size))
       return false;
     if (Child.Kind == Out.Kind)
       append_range(Out.Children, Child.Children);
@@ -859,9 +864,12 @@ void ConditionEmitter::compare(const Condition &C) {
   Type *IntTy = FixedVectorType::get(B.getInt32Ty(), 32);
   Comparison Cmp = C.Cmp;
   Value *X = C.A, *Y = C.B;
-  sinkOperand(X);
-  if (Y != X)
-    sinkOperand(Y);
+  // Another place where this is compared may be earlier, or enable more lanes.
+  if (!C.IsShared) {
+    sinkOperand(X);
+    if (Y != X)
+      sinkOperand(Y);
+  }
   if (getSplatConstant(X) && !getSplatConstant(Y)) {
     static const Comparison Swapped[] = {GT, LE, EQ, NE, LT, GE};
     Cmp = Swapped[Cmp];
@@ -974,7 +982,8 @@ void LaneFlags::lowerConditions() {
     for (auto [I, IsSameAsBelow] : Applied) {
       Condition C;
       unsigned Size = 0;
-      if (getCondition(I->getOperand(0), /*IsNegated=*/false, C, Size)) {
+      if (getCondition(I->getOperand(0), /*IsNegated=*/false,
+                       /*IsShared=*/false, C, Size)) {
         Instruction *LastChange = I->getPrevNode();
         while (LastChange && !changesFlags(*LastChange))
           LastChange = LastChange->getPrevNode();
