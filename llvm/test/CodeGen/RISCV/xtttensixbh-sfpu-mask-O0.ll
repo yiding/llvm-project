@@ -36,3 +36,150 @@ define void @one_block() nounwind {
   call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %x, <32 x i32> %t, i32 4, i32 7, i32 4)
   ret void
 }
+
+; %n is false in all lanes where %o is true, so nothing is stored the second
+; time. The mask is evaluated anyway.
+define void @no_lanes_disjunction() nounwind {
+; CHECK-LABEL: no_lanes_disjunction:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    # implicit-def: $lreg2
+; CHECK-NEXT:    sfpload L2, 0, 4, 7
+; CHECK-NEXT:    # implicit-def: $lreg0
+; CHECK-NEXT:    sfpload L0, 2, 4, 7
+; CHECK-NEXT:    # implicit-def: $lreg3
+; CHECK-NEXT:    sfpshft L3, L0, -31, 7
+; CHECK-NEXT:    # implicit-def: $lreg1
+; CHECK-NEXT:    sfpnot L1, L3
+; CHECK-NEXT:    sfppushc 0
+; CHECK-NEXT:    sfploadi L3, 0, 2
+; CHECK-NEXT:    sfpsetcc L2, 0, 4
+; CHECK-NEXT:    sfploadi L3, 0, 2
+; CHECK-NEXT:    sfpsetcc L0, 0, 4
+; CHECK-NEXT:    sfpstore L2, 4, 4, 7
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfploadi L3, 0, 2
+; CHECK-NEXT:    sfpsetcc L2, 0, 4
+; CHECK-NEXT:    sfploadi L2, 0, 2
+; CHECK-NEXT:    sfpsetcc L1, 0, 2
+; CHECK-NEXT:    sfpstore L0, 6, 4, 7
+; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 2)
+  %x = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 0, i32 16)
+  %y = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %b, i32 0, i32 16)
+  %o = call <32 x i32> @llvm.riscv.tt.sfp.mask.or(<32 x i32> %x, <32 x i32> %y)
+  %x2 = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 0, i32 17)
+  %y2 = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %b, i32 0, i32 17)
+  %n = call <32 x i32> @llvm.riscv.tt.sfp.mask.and(<32 x i32> %x2, <32 x i32> %y2)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %n, <32 x i32> %a, i32 4, i32 7, i32 4)
+  %z = call <32 x i32> @llvm.riscv.tt.sfp.mask.and(<32 x i32> %o, <32 x i32> %n)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %z, <32 x i32> %b, i32 4, i32 7, i32 6)
+  ret void
+}
+
+; The stack has to be empty at the end, although the complement of no lanes is all
+; of them.
+define void @no_lanes_complement() nounwind {
+; CHECK-LABEL: no_lanes_complement:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    # implicit-def: $lreg0
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfppushc 0
+; CHECK-NEXT:    sfpmov L2, L0, 2
+; CHECK-NEXT:    sfpiadd L2, L2, 0, 6
+; CHECK-NEXT:    # implicit-def: $lreg1
+; CHECK-NEXT:    sfpshft L1, L2, -31, 7
+; CHECK-NEXT:    sfploadi L2, 0, 2
+; CHECK-NEXT:    sfpsetcc L1, 0, 2
+; CHECK-NEXT:    sfpstore L0, 4, 4, 7
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfpstore L0, 6, 4, 7
+; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    sfpstore L0, 8, 4, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %n = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.v32i32(<32 x i32> %a, <32 x i32> %a, i32 20)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %n, <32 x i32> %a, i32 4, i32 7, i32 4)
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.not(<32 x i32> %n)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %m, <32 x i32> %a, i32 4, i32 7, i32 6)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 8)
+  ret void
+}
+
+define void @no_lanes_state() nounwind {
+; CHECK-LABEL: no_lanes_state:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    # implicit-def: $lreg1
+; CHECK-NEXT:    sfpload L1, 0, 4, 7
+; CHECK-NEXT:    sfppushc 0
+; CHECK-NEXT:    sfploadi L0, 65535, 4
+; CHECK-NEXT:    sfploadi L2, 0, 2
+; CHECK-NEXT:    sfpsetcc L0, 0, 6
+; CHECK-NEXT:    sfpconfig 15, 1, 1
+; CHECK-NEXT:    sfpmov L0, L1, 2
+; CHECK-NEXT:    sfpmov L0, L15, 8
+; CHECK-NEXT:    sfpcast L0, L1, 1
+; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %all = call <32 x i32> @llvm.riscv.tt.sfp.mask.all()
+  %n = call <32 x i32> @llvm.riscv.tt.sfp.mask.not(<32 x i32> %all)
+  call void @llvm.riscv.tt.sfp.mask.writeconfig.i(<32 x i32> %n, i32 1, i32 15, i32 1)
+  %c = call <32 x i32> @llvm.riscv.tt.sfp.mask.readconfig.v32i32(<32 x i32> %n, <32 x i32> %a, i32 15)
+  %f = bitcast <32 x i32> %c to <32 x float>
+  %r = call <32 x float> @llvm.riscv.tt.sfp.mask.cast.rand(<32 x i32> %n, <32 x float> %f, <32 x i32> %a, i32 1)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %r, i32 4, i32 7, i32 2)
+  ret void
+}
+
+; An undefined mask is false, and doesn't affect what follows.
+define void @undefined() nounwind {
+; CHECK-LABEL: undefined:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    # implicit-def: $lreg0
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfppushc 0
+; CHECK-NEXT:    sfploadi L1, 0, 2
+; CHECK-NEXT:    sfpsetcc L1, 0, 2
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfpstore L0, 4, 4, 7
+; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> poison, <32 x i32> %a, i32 4, i32 7, i32 2)
+  %n = call <32 x i32> @llvm.riscv.tt.sfp.mask.not(<32 x i32> poison)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %n, <32 x i32> %a, i32 4, i32 7, i32 4)
+  ret void
+}
+
+define void @runtime_scalar(ptr %p) nounwind {
+; CHECK-LABEL: runtime_scalar:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    # implicit-def: $lreg0
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    lw a0, 0(a0)
+; CHECK-NEXT:    sfppushc 0
+; CHECK-NEXT:    slli a1, a0, 16
+; CHECK-NEXT:    srli a3, a1, 16
+; CHECK-NEXT:    lui a2, 1048128
+; CHECK-NEXT:    # implicit-def: $lreg1
+; CHECK-NEXT:    lui a1, 463136 # sfploadi L1, 0, 2, with immediate a3
+; CHECK-NEXT:    add a1, a1, a3
+; CHECK-NEXT:    sw a1, 0(a2)
+; CHECK-NEXT:    srli a1, a0, 16
+; CHECK-NEXT:    lui a0, 463232 # sfploadi L1, 0, 8, with immediate a1
+; CHECK-NEXT:    add a0, a0, a1
+; CHECK-NEXT:    sw a0, 0(a2)
+; CHECK-NEXT:    sfpiadd L1, L0, 0, 2
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %v = load i32, ptr %p
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 %v, i32 16)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %m, <32 x i32> %a, i32 4, i32 7, i32 2)
+  ret void
+}

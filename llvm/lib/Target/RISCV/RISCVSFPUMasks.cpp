@@ -919,6 +919,12 @@ Value *Masks::getMaskValue(Value *V) {
     break;
   }
   default: {
+    if (isa<UndefValue>(V)) {
+      // See getLanes.
+      Result = B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_splat, V->getType(),
+                                 {B.getInt32(0)});
+      break;
+    }
     SmallPtrSet<const Value *, 8> Seen;
     if (isZeroOrAllOnes(V, Seen)) {
       Result = V;
@@ -959,7 +965,8 @@ const Condition *Masks::getValueCondition(Value *V, bool IsNegated) {
   Condition C;
   C.Lanes = IsNegated ? Sets.complement(getLanes(V)) : getLanes(V);
   C.Cmp = IsNegated ? EQ : NE;
-  C.A = makesMask(getIntrinsicID(V)) ? getMaskValue(V) : V;
+  C.A =
+      makesMask(getIntrinsicID(V)) || isa<UndefValue>(V) ? getMaskValue(V) : V;
   C.B = ConstantInt::get(Type::getInt32Ty(F.getContext()), 0);
   return &Conditions.emplace_back(std::move(C));
 }
@@ -1359,7 +1366,9 @@ void Masks::sinkOperations() {
 //===----------------------------------------------------------------------===//
 
 /// Return what is left of C if only the lanes Within matter. The result is null
-/// if it is true in all of them, and C itself if it can't be simplified.
+/// if it is true in all of them, and C itself if it can't be simplified. That
+/// includes a condition that is false in all of them, which is only possible
+/// for a mask without any lanes.
 const Condition *Masks::simplify(const Condition *C, unsigned Within) {
   if (Sets.contains(C->Lanes, Within))
     return nullptr;
@@ -1382,11 +1391,10 @@ const Condition *Masks::simplify(const Condition *C, unsigned Within) {
     if (New)
       Result.Children.push_back(New);
   }
-  if (!Changed)
+  if (!Changed || Result.Children.empty())
     return C;
   if (Result.Children.size() == 1)
     return Result.Children[0];
-  assert(!Result.Children.empty() && "it is not always true or false");
   return &Conditions.emplace_back(std::move(Result));
 }
 
@@ -1489,6 +1497,10 @@ void Masks::visit(const Requirement &R, ArrayRef<Requirement> Later,
     S.back() = Sets.minus(GetEnabled(S.size() - 1), S.back());
     Out.push_back({Action::Complement});
   };
+  // A return and a call also need an empty stack. After the complement of a
+  // mask without any lanes, there can be more on it although all are enabled.
+  if (!R.Mask && R.Lanes == LaneSets::All)
+    return popTo(S, 0, Out);
   if (isDone(GetEnabled(S.size()), R))
     return;
 
@@ -1650,16 +1662,18 @@ Value *Masks::emitCondition(const Condition &C, IRBuilder<> &B) {
   if (C.Kind == Condition::Compare) {
     Type *Ty = C.A->getType();
     auto GetValue = [&](Value *V) -> Value * {
-      auto *Def = dyn_cast<Instruction>(V);
-      if (V->getType()->isVectorTy() &&
-          (!Def || DT.dominates(Def, &*B.GetInsertPoint())))
-        return V;
-      // See isKnownAt.
-      std::optional<uint32_t> K = getSplatConstant(stripBitCasts(V));
-      if (!K && Def)
-        return B.CreateBitCast(stripBitCasts(V), Ty);
+      if (V->getType()->isVectorTy()) {
+        auto *Def = dyn_cast<Instruction>(V);
+        if (!Def || DT.dominates(Def, &*B.GetInsertPoint()))
+          return V;
+        // See isKnownAt.
+        std::optional<uint32_t> K = getSplatConstant(stripBitCasts(V));
+        if (!K)
+          return B.CreateBitCast(stripBitCasts(V), Ty);
+        V = B.getInt32(*K);
+      }
       return B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_splat, Ty,
-                               {PoisonValue::get(Ty), K ? B.getInt32(*K) : V});
+                               {PoisonValue::get(Ty), V});
     };
     return B.CreateIntrinsic(
         Intrinsic::riscv_tt_sfp_cc_cmp, Ty,

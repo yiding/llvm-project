@@ -329,3 +329,46 @@ end:
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %s, i32 4, i32 7, i32 4)
   ret void
 }
+
+; The number that is compared with changes in the loop.
+define void @scalar_phi(i32 %n) nounwind {
+; CHECK-LABEL: scalar_phi:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    li a1, 0
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    lui a2, 1048128
+; CHECK-NEXT:  .LBB9_1: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    slli a3, a1, 16
+; CHECK-NEXT:    srli a3, a3, 16
+; CHECK-NEXT:    lui a4, 463136 # sfploadi L1, 0, 2, with immediate a3
+; CHECK-NEXT:    add a4, a4, a3
+; CHECK-NEXT:    sw a4, 0(a2)
+; CHECK-NEXT:    srli a3, a1, 16
+; CHECK-NEXT:    lui a4, 463232 # sfploadi L1, 0, 8, with immediate a3
+; CHECK-NEXT:    add a4, a4, a3
+; CHECK-NEXT:    sw a4, 0(a2)
+; CHECK-NEXT:    sfpiadd L1, L0, 0, 10
+; CHECK-NEXT:    sfpiadd L0, L0, -3, 5
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    addi a1, a1, 1
+; CHECK-NEXT:    bltu a1, a0, .LBB9_1
+; CHECK-NEXT:  # %bb.2: # %exit
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    ret
+entry:
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
+  %x = phi <32 x i32> [ %a, %entry ], [ %r, %loop ]
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %x, i32 %i, i32 17)
+  %y = call <32 x i32> @llvm.riscv.tt.sfp.iadd.i(<32 x i32> %x, i32 -3, i32 5)
+  %r = call <32 x i32> @llvm.riscv.tt.sfp.mask.merge.v32i32(<32 x i32> %m, <32 x i32> %y, <32 x i32> %x)
+  %next = add i32 %i, 1
+  %c = icmp ult i32 %next, %n
+  br i1 %c, label %loop, label %exit
+exit:
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 0)
+  ret void
+}

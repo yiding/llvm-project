@@ -422,3 +422,128 @@ define void @deep() nounwind {
   call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %m5, <32 x i32> %a, i32 4, i32 7, i32 8)
   ret void
 }
+
+; The number can be any value that is known at run time.
+define void @scalar_load(ptr %p) nounwind {
+; CHECK-LABEL: scalar_load:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    lw a0, 0(a0)
+; CHECK-NEXT:    slli a1, a0, 16
+; CHECK-NEXT:    srli a1, a1, 16
+; CHECK-NEXT:    lui a2, 1048128
+; CHECK-NEXT:    lui a3, 463136 # sfploadi L1, 0, 2, with immediate a1
+; CHECK-NEXT:    add a3, a3, a1
+; CHECK-NEXT:    sw a3, 0(a2)
+; CHECK-NEXT:    srli a0, a0, 16
+; CHECK-NEXT:    lui a1, 463232 # sfploadi L1, 0, 8, with immediate a0
+; CHECK-NEXT:    add a1, a1, a0
+; CHECK-NEXT:    sw a1, 0(a2)
+; CHECK-NEXT:    sfpiadd L1, L0, 0, 2
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %v = load i32, ptr %p
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 %v, i32 16)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %m, <32 x i32> %a, i32 4, i32 7, i32 2)
+  ret void
+}
+
+define void @scalar_add_float(i32 %x) nounwind {
+; CHECK-LABEL: scalar_add_float:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    lui a1, 1048128
+; CHECK-NEXT:    addi a0, a0, 1
+; CHECK-NEXT:    slli a2, a0, 16
+; CHECK-NEXT:    srli a2, a2, 16
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    lui a3, 463136 # sfploadi L1, 0, 2, with immediate a2
+; CHECK-NEXT:    add a3, a3, a2
+; CHECK-NEXT:    sw a3, 0(a1)
+; CHECK-NEXT:    srli a0, a0, 16
+; CHECK-NEXT:    lui a2, 463232 # sfploadi L1, 0, 8, with immediate a0
+; CHECK-NEXT:    add a2, a2, a0
+; CHECK-NEXT:    sw a2, 0(a1)
+; CHECK-NEXT:    sfpgt L0, L1, 0, 1
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 4, i32 7, i32 0)
+  %v = add i32 %x, 1
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32f32(<32 x float> %a, i32 %v, i32 52)
+  call void @llvm.riscv.tt.sfp.mask.store.v32f32(<32 x i32> %m, <32 x float> %a, i32 4, i32 7, i32 2)
+  ret void
+}
+
+; Negated, in a disjunction, and evaluated in two places.
+define void @scalar_disjunction(ptr %p) nounwind {
+; CHECK-LABEL: scalar_disjunction:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    lw a0, 0(a0)
+; CHECK-NEXT:    slli a1, a0, 16
+; CHECK-NEXT:    srli a1, a1, 16
+; CHECK-NEXT:    lui a2, 1048128
+; CHECK-NEXT:    lui a3, 463392 # sfploadi L2, 0, 2, with immediate a1
+; CHECK-NEXT:    add a3, a3, a1
+; CHECK-NEXT:    sw a3, 0(a2)
+; CHECK-NEXT:    srli a0, a0, 16
+; CHECK-NEXT:    lui a3, 463488 # sfploadi L2, 0, 8, with immediate a0
+; CHECK-NEXT:    add a3, a3, a0
+; CHECK-NEXT:    sw a3, 0(a2)
+; CHECK-NEXT:    sfple L0, L2, 0, 1
+; CHECK-NEXT:    sfple L2, L0, 0, 1
+; CHECK-NEXT:    sfpsetcc L1, 0, 4
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfpstore L0, 4, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    lui a3, 463392 # sfploadi L2, 0, 2, with immediate a1
+; CHECK-NEXT:    add a3, a3, a1
+; CHECK-NEXT:    sw a3, 0(a2)
+; CHECK-NEXT:    lui a1, 463488 # sfploadi L2, 0, 8, with immediate a0
+; CHECK-NEXT:    add a1, a1, a0
+; CHECK-NEXT:    sw a1, 0(a2)
+; CHECK-NEXT:    sfple L0, L2, 0, 1
+; CHECK-NEXT:    sfple L2, L0, 0, 1
+; CHECK-NEXT:    sfpstore L1, 6, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 2)
+  %v = load i32, ptr %p
+  %x = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 %v, i32 18)
+  %y = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %b, i32 0, i32 16)
+  %nx = call <32 x i32> @llvm.riscv.tt.sfp.mask.not(<32 x i32> %x)
+  %o = call <32 x i32> @llvm.riscv.tt.sfp.mask.or(<32 x i32> %nx, <32 x i32> %y)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %o, <32 x i32> %a, i32 4, i32 7, i32 4)
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %x, <32 x i32> %b, i32 4, i32 7, i32 6)
+  ret void
+}
+
+define void @scalar_value(ptr %p) nounwind {
+; CHECK-LABEL: scalar_value:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    lw a0, 0(a0)
+; CHECK-NEXT:    slli a1, a0, 16
+; CHECK-NEXT:    srli a1, a1, 16
+; CHECK-NEXT:    lui a2, 1048128
+; CHECK-NEXT:    lui a3, 463136 # sfploadi L1, 0, 2, with immediate a1
+; CHECK-NEXT:    add a3, a3, a1
+; CHECK-NEXT:    sw a3, 0(a2)
+; CHECK-NEXT:    srli a0, a0, 16
+; CHECK-NEXT:    lui a1, 463232 # sfploadi L1, 0, 8, with immediate a0
+; CHECK-NEXT:    add a1, a1, a0
+; CHECK-NEXT:    sw a1, 0(a2)
+; CHECK-NEXT:    sfpiadd L1, L0, 0, 6
+; CHECK-NEXT:    sfpshft L0, L1, -31, 7
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %v = load i32, ptr %p
+  %m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 %v, i32 16)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %m, i32 4, i32 7, i32 2)
+  ret void
+}
