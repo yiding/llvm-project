@@ -265,3 +265,40 @@ define void @all_lanes_operations(i32 %w) nounwind {
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 0)
   ret void
 }
+
+; The first iteration has no value to keep, and the later ones don't need the
+; one from before, because it is always replaced in the lanes that are read.
+define void @old_in_loop(i32 %n) nounwind {
+; CHECK-LABEL: old_in_loop:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    # implicit-def: $lreg0
+; CHECK-NEXT:  .LBB11_1: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    sfpload L1, 0, 4, 7
+; CHECK-NEXT:    sfpsetcc L1, 0, 0
+; CHECK-NEXT:    sfpnot L0, L1
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    addi a0, a0, -1
+; CHECK-NEXT:    bnez a0, .LBB11_1
+; CHECK-NEXT:  # %bb.2: # %end
+; CHECK-NEXT:    ret
+entry:
+  br label %loop
+
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
+  %old = phi <32 x i32> [ poison, %entry ], [ %b, %loop ]
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.cc.load(<32 x i32> poison, i32 4, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.cc.setcc(<32 x i32> %a, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.cc.not(<32 x i32> %old, <32 x i32> %a)
+  call void @llvm.riscv.tt.sfp.store(<32 x i32> %b, i32 4, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  %next = add i32 %i, 1
+  %done = icmp eq i32 %next, %n
+  br i1 %done, label %end, label %loop
+
+end:
+  ret void
+}

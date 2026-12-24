@@ -284,10 +284,12 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
   bool Changed = Checker.run();
   // Without optimization, a program that can't be compiled because of that
   // would also have errors about loops and variables that optimization removes.
-  Changed |= RISCVSFPU::lowerLaneFlags(
-      F, TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress(),
-      IsOptimized, /*HasError=*/!IsOptimized && Checker.hasError());
-  return RISCVSFPU::lowerNamedRegisters(F) || Changed;
+  const uint32_t InstrBufAddress =
+      TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress();
+  Changed |= RISCVSFPU::lowerLaneFlags(F, InstrBufAddress, IsOptimized,
+                                       /*HasError=*/!IsOptimized &&
+                                           Checker.hasError());
+  return RISCVSFPU::lowerNamedRegisters(F, InstrBufAddress) || Changed;
 }
 
 bool RISCVCheckSFPULegacy::runOnFunction(Function &F) {

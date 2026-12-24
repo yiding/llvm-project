@@ -28,18 +28,30 @@
 // definition and its use, and it can stay in the register. If the register
 // allocator moves it anyway, RISCVSFPU::checkRegisterMarkers reports an error.
 //
+// A register can be reserved although its content isn't needed: SFPI's in_use()
+// after some unknown instructions is a readlreg and writelreg, and in a loop
+// the register would keep that value until the next iteration. Where the words
+// that are pushed show that the content is overwritten before anything can read
+// it, it is poison instead, and the register is free up to the next lreg.hold.
+//
+// What isn't known, like a mop or another function, could read any register. It
+// is only expected to read those with a writelreg, and only if a known word
+// hasn't read it since then. Otherwise a register that was used once would stay
+// reserved up to the next mop, which is usually for something else.
+//
 //===----------------------------------------------------------------------===//
 
 #include "RISCVSFPU.h"
-#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 using namespace llvm;
+using namespace llvm::RISCVSFPU;
 
 namespace {
 /// One bit for each of L0 to L7.
@@ -50,7 +62,7 @@ enum class Effect {
   /// readlreg or writelreg.
   Read,
   Write,
-  /// Might be or contain SFPU instructions that use registers.
+  /// Is or could be an SFPU instruction that isn't an intrinsic.
   Unknown,
   /// A function that isn't inlined.
   Call,
@@ -59,22 +71,68 @@ enum class Effect {
 
 class NamedRegisters {
   Function &F;
-  DenseMap<const BasicBlock *, RegMask> LiveIn, WrittenOut;
+  const uint32_t InstrBufAddress;
+  /// Instructions before which all lanes are enabled.
+  SmallPtrSet<const Instruction *, 32> AllEnabled;
+  DenseMap<const BasicBlock *, RegMask> LiveIn, NeededIn, WrittenOut, UnreadOut;
+  /// The registers that instructions could read of which that isn't known.
+  DenseMap<const Instruction *, RegMask> UnreadAt;
   AllocaInst *Slots[8] = {};
+  /// What each lreg.get after a call returns.
+  SmallVector<Instruction *> Results;
 
+  RegisterUse getUse(const Instruction &I) const;
+  Effect getEffect(const Instruction &I, unsigned &Reg) const;
+  RegMask getLiveBefore(const Instruction &I, RegMask Live) const;
+  RegMask getNeededBefore(const Instruction &I, RegMask Needed) const;
+  RegMask getWrittenAfter(const Instruction &I, RegMask Written) const;
+  RegMask getUnreadAfter(const Instruction &I, RegMask Unread) const;
   RegMask getLiveOut(const BasicBlock &BB) const;
+  RegMask getNeededOut(const BasicBlock &BB) const;
   RegMask getWrittenIn(const BasicBlock &BB) const;
+  void computeUnread();
   void computeLiveness();
   void rewrite(BasicBlock &BB);
   void store(IRBuilder<> &B, Intrinsic::ID ID, unsigned Reg);
+  void storePoison(IRBuilder<> &B, unsigned Reg);
 
 public:
-  NamedRegisters(Function &F) : F(F) {}
+  NamedRegisters(Function &F, uint32_t InstrBufAddress)
+      : F(F), InstrBufAddress(InstrBufAddress) {}
   bool run();
 };
 } // namespace
 
-static Effect getEffect(const Instruction &I, unsigned &Reg) {
+/// What an unknown instruction does with the registers.
+RegisterUse NamedRegisters::getUse(const Instruction &I) const {
+  const Value *Word;
+  if (const auto *Store = dyn_cast<StoreInst>(&I)) {
+    Word = Store->getValueOperand();
+    switch (getStoreTarget(Store->getPointerOperand(), InstrBufAddress)) {
+    case StoreTarget::InstrBuf:
+      break;
+    case StoreTarget::Other:
+      return RegisterUse();
+    case StoreTarget::Unknown:
+      return getRegisterUse(0, 0);
+    }
+  } else if (const auto *II = dyn_cast<IntrinsicInst>(&I);
+             II && II->getIntrinsicID() == Intrinsic::riscv_tt_push) {
+    Word = II->getArgOperand(0);
+  } else {
+    return getRegisterUse(0, 0);
+  }
+  if (!Word->getType()->isIntegerTy(32))
+    return getRegisterUse(0, 0);
+  const KnownBits Known = getKnownWord(Word, F.getDataLayout());
+  RegisterUse Use = getRegisterUse(Known.One.getZExtValue(),
+                                   (Known.One | Known.Zero).getZExtValue());
+  if (!AllEnabled.contains(&I))
+    Use.Overwrites = 0;
+  return Use;
+}
+
+Effect NamedRegisters::getEffect(const Instruction &I, unsigned &Reg) const {
   if (isa<ReturnInst>(I))
     return Effect::Return;
   if (const auto *Store = dyn_cast<StoreInst>(&I))
@@ -105,7 +163,8 @@ static Effect getEffect(const Instruction &I, unsigned &Reg) {
 }
 
 /// The registers that a readlreg after I can still read, given those after I.
-static RegMask getLiveBefore(const Instruction &I, RegMask Live) {
+RegMask NamedRegisters::getLiveBefore(const Instruction &I,
+                                      RegMask Live) const {
   unsigned Reg;
   switch (getEffect(I, Reg)) {
   default:
@@ -119,9 +178,35 @@ static RegMask getLiveBefore(const Instruction &I, RegMask Live) {
   }
 }
 
+/// The registers with a value that something after I might read, not only a
+/// readlreg.
+RegMask NamedRegisters::getNeededBefore(const Instruction &I,
+                                        RegMask Needed) const {
+  unsigned Reg;
+  switch (getEffect(I, Reg)) {
+  case Effect::None:
+    return Needed;
+  case Effect::Read:
+    return Needed | (1 << Reg);
+  case Effect::Write:
+    return Needed & ~(1 << Reg);
+  case Effect::Unknown: {
+    const RegisterUse Use = getUse(I);
+    if (Use.IsUnknown)
+      return Needed | UnreadAt.lookup(&I);
+    return (Needed & ~Use.Overwrites) | Use.Reads;
+  }
+  case Effect::Call:
+  case Effect::Return:
+    return UnreadAt.lookup(&I);
+  }
+  llvm_unreachable("Unknown effect");
+}
+
 /// The registers with a writelreg but no readlreg since then, given those
 /// before I. They are for something else that reads the register.
-static RegMask getWrittenAfter(const Instruction &I, RegMask Written) {
+RegMask NamedRegisters::getWrittenAfter(const Instruction &I,
+                                        RegMask Written) const {
   unsigned Reg;
   switch (getEffect(I, Reg)) {
   default:
@@ -135,11 +220,51 @@ static RegMask getWrittenAfter(const Instruction &I, RegMask Written) {
   }
 }
 
+/// The registers with a writelreg that nothing known has read since then, given
+/// those before I.
+RegMask NamedRegisters::getUnreadAfter(const Instruction &I,
+                                       RegMask Unread) const {
+  unsigned Reg;
+  switch (getEffect(I, Reg)) {
+  default:
+    return Unread;
+  case Effect::Read:
+    return Unread & ~(1 << Reg);
+  case Effect::Write: {
+    // SFPI's in_use() writes back what it has just read.
+    const Value *V = I.getOperand(0);
+    const Instruction *Prev = I.getPrevNode();
+    if (const auto *Cast = dyn_cast<BitCastInst>(V); Cast && Cast == Prev) {
+      V = Cast->getOperand(0);
+      Prev = Cast->getPrevNode();
+    }
+    unsigned ReadReg;
+    if (Prev && V == Prev && getEffect(*Prev, ReadReg) == Effect::Read &&
+        ReadReg == Reg)
+      return Unread;
+    return Unread | (1 << Reg);
+  }
+  case Effect::Unknown: {
+    const RegisterUse Use = getUse(I);
+    return Use.IsUnknown ? Unread : Unread & ~Use.Reads;
+  }
+  case Effect::Call:
+    return 0;
+  }
+}
+
 RegMask NamedRegisters::getLiveOut(const BasicBlock &BB) const {
   RegMask Live = 0;
   for (const BasicBlock *Succ : successors(&BB))
     Live |= LiveIn.lookup(Succ);
   return Live;
+}
+
+RegMask NamedRegisters::getNeededOut(const BasicBlock &BB) const {
+  RegMask Needed = 0;
+  for (const BasicBlock *Succ : successors(&BB))
+    Needed |= NeededIn.lookup(Succ);
+  return Needed;
 }
 
 RegMask NamedRegisters::getWrittenIn(const BasicBlock &BB) const {
@@ -149,17 +274,41 @@ RegMask NamedRegisters::getWrittenIn(const BasicBlock &BB) const {
   return Written;
 }
 
+void NamedRegisters::computeUnread() {
+  bool Changed;
+  do {
+    Changed = false;
+    for (const BasicBlock &BB : F) {
+      RegMask Unread = 0;
+      for (const BasicBlock *Pred : predecessors(&BB))
+        Unread |= UnreadOut.lookup(Pred);
+      for (const Instruction &I : BB) {
+        unsigned Reg;
+        const Effect E = getEffect(I, Reg);
+        if (E == Effect::Unknown || E == Effect::Call || E == Effect::Return)
+          UnreadAt[&I] = Unread;
+        Unread = getUnreadAfter(I, Unread);
+      }
+      Changed |= std::exchange(UnreadOut[&BB], Unread) != Unread;
+    }
+  } while (Changed);
+}
+
 void NamedRegisters::computeLiveness() {
   bool Changed;
   do {
     Changed = false;
     for (const BasicBlock &BB : F) {
-      RegMask Live = getLiveOut(BB), Written = getWrittenIn(BB);
-      for (const Instruction &I : reverse(BB))
+      RegMask Live = getLiveOut(BB), Needed = getNeededOut(BB),
+              Written = getWrittenIn(BB);
+      for (const Instruction &I : reverse(BB)) {
         Live = getLiveBefore(I, Live);
+        Needed = getNeededBefore(I, Needed);
+      }
       for (const Instruction &I : BB)
         Written = getWrittenAfter(I, Written);
       Changed |= std::exchange(LiveIn[&BB], Live) != Live;
+      Changed |= std::exchange(NeededIn[&BB], Needed) != Needed;
       Changed |= std::exchange(WrittenOut[&BB], Written) != Written;
     }
   } while (Changed);
@@ -171,12 +320,22 @@ void NamedRegisters::store(IRBuilder<> &B, Intrinsic::ID ID, unsigned Reg) {
   B.CreateStore(B.CreateIntrinsic(ID, {Old, B.getInt32(Reg)}), Slots[Reg]);
 }
 
+void NamedRegisters::storePoison(IRBuilder<> &B, unsigned Reg) {
+  B.CreateStore(PoisonValue::get(Slots[Reg]->getAllocatedType()), Slots[Reg]);
+}
+
 void NamedRegisters::rewrite(BasicBlock &BB) {
-  SmallVector<std::pair<Instruction *, RegMask>> LiveAfter;
-  RegMask Live = getLiveOut(BB);
+  struct InstInfo {
+    Instruction *I;
+    RegMask LiveAfter, NeededBefore, NeededAfter;
+  };
+  SmallVector<InstInfo> Insts;
+  RegMask Live = getLiveOut(BB), Needed = getNeededOut(BB);
   for (Instruction &I : reverse(BB)) {
-    LiveAfter.push_back({&I, Live});
+    const RegMask NeededBefore = getNeededBefore(I, Needed);
+    Insts.push_back({&I, Live, NeededBefore, Needed});
     Live = getLiveBefore(I, Live);
+    Needed = NeededBefore;
   }
 
   RegMask Written = getWrittenIn(BB);
@@ -200,14 +359,20 @@ void NamedRegisters::rewrite(BasicBlock &BB) {
     Unknown = nullptr;
   };
 
-  for (auto [I, Live] : reverse(LiveAfter)) {
+  for (auto [I, Live, NeededBefore, NeededAfter] : reverse(Insts)) {
     IRBuilder<> B(I);
     unsigned Reg;
     Effect E = getEffect(*I, Reg);
     if (E == Effect::Unknown && !I->isTerminator()) {
+      // Most words are not for the SFPU.
+      const RegisterUse Use = getUse(*I);
+      if (!Use.MayAccess)
+        continue;
       if (!Unknown) {
         Reserved = Live | Written;
-        ForEach(Reserved, [&](unsigned Reg) {
+        ForEach(Reserved, [&, Needed = NeededBefore](unsigned Reg) {
+          if (!(Needed & (1 << Reg)))
+            storePoison(B, Reg);
           store(B, Intrinsic::riscv_tt_sfp_lreg_hold, Reg);
         });
       }
@@ -227,6 +392,10 @@ void NamedRegisters::rewrite(BasicBlock &BB) {
       break;
     }
     case Effect::Write:
+      if (!(NeededAfter & (1 << Reg))) {
+        storePoison(B, Reg);
+        break;
+      }
       B.CreateStore(
           B.CreateBitCast(I->getOperand(0), Slots[Reg]->getAllocatedType()),
           Slots[Reg]);
@@ -234,7 +403,7 @@ void NamedRegisters::rewrite(BasicBlock &BB) {
       break;
     case Effect::Call:
     case Effect::Return:
-      ForEach(Written, [&](unsigned Reg) {
+      ForEach(Written & NeededBefore, [&](unsigned Reg) {
         Value *V = B.CreateLoad(Slots[Reg]->getAllocatedType(), Slots[Reg]);
         B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_lreg_keep,
                           {V, B.getInt32(Reg)});
@@ -243,11 +412,15 @@ void NamedRegisters::rewrite(BasicBlock &BB) {
         break;
       B.SetInsertPoint(I->getNextNode());
       B.SetCurrentDebugLocation(I->getDebugLoc());
-      ForEach(Live, [&](unsigned Reg) {
-        B.CreateStore(B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_lreg_get,
-                                        {B.getInt32(Reg)}),
-                      Slots[Reg]);
-      });
+      // A value from before must not stay in the slot, even if nothing needs
+      // it. It can't be poison, because a phi of that and another value would
+      // be replaced by the other one, which then is live across the call.
+      for (unsigned Reg = 0; Reg != 8; ++Reg)
+        if (Slots[Reg]) {
+          Results.push_back(cast<Instruction>(B.CreateIntrinsic(
+              Intrinsic::riscv_tt_sfp_lreg_get, {B.getInt32(Reg)})));
+          B.CreateStore(Results.back(), Slots[Reg]);
+        }
       break;
     }
     Written = getWrittenAfter(*I, Written);
@@ -271,6 +444,8 @@ bool NamedRegisters::run() {
   if (!Used)
     return false;
 
+  findAllLanesEnabled(F, InstrBufAddress, AllEnabled);
+  computeUnread();
   computeLiveness();
 
   BasicBlock &Entry = F.getEntryBlock();
@@ -296,9 +471,12 @@ bool NamedRegisters::run() {
 
   DominatorTree DT(F);
   PromoteMemToReg(Allocas, DT);
+  for (Instruction *Result : Results)
+    if (Result->use_empty())
+      Result->eraseFromParent();
   return true;
 }
 
-bool RISCVSFPU::lowerNamedRegisters(Function &F) {
-  return NamedRegisters(F).run();
+bool RISCVSFPU::lowerNamedRegisters(Function &F, uint32_t InstrBufAddress) {
+  return NamedRegisters(F, InstrBufAddress).run();
 }

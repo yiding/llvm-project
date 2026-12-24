@@ -100,19 +100,38 @@ define void @constants() nounwind {
   ret void
 }
 
-; Unknown instructions could write it as well.
-define void @constants_push() nounwind {
+; Instructions that aren't known could write it as well.
+define void @constants_push(i32 %word) nounwind {
 ; CHECK-LABEL: constants_push:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L0, 0, 3, 7
 ; CHECK-NEXT:    sfpmov L1, L13, 2
-; CHECK-NEXT:    .ttinsn 1157627905
+; CHECK-NEXT:    lui a1, 1048128
+; CHECK-NEXT:    sw a0, 0(a1)
 ; CHECK-NEXT:    sfpmad L0, L0, L1, L13, 0
 ; CHECK-NEXT:    sfpstore L0, 0, 3, 7
 ; CHECK-NEXT:    ret
   %a = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 0)
   %b = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
-  call void @llvm.riscv.tt.push(i32 1157627905)
+  call void @llvm.riscv.tt.push(i32 %word)
+  %c = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
+  %d = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %a, <32 x float> %b, <32 x float> %c, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %d, i32 3, i32 7, i32 0)
+  ret void
+}
+
+; This one adds registers of the scalar unit.
+define void @constants_push_other() nounwind {
+; CHECK-LABEL: constants_push_other:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 3, 7
+; CHECK-NEXT:    .ttinsn 1476395009
+; CHECK-NEXT:    sfpmad L0, L0, L13, L13, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.load.v32f32(i32 3, i32 7, i32 0)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
+  call void @llvm.riscv.tt.push(i32 1476395009)
   %c = call <32 x float> @llvm.riscv.tt.sfp.readlreg.v32f32(i32 13)
   %d = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %a, <32 x float> %b, <32 x float> %c, i32 0)
   call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %d, i32 3, i32 7, i32 0)

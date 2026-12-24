@@ -10,6 +10,7 @@
 #include "RISCV.h"
 #include "RISCVInstrInfo.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -20,6 +21,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/MC/MCInst.h"
 
 using namespace llvm;
@@ -448,6 +450,11 @@ bool RISCVSFPU::isRegisterMarker(const MachineInstr &MI) {
 
 void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
   const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  // Most functions have no markers.
+  if (none_of(MF, [](const MachineBasicBlock &MBB) {
+        return any_of(MBB, isRegisterMarker);
+      }))
+    return;
   auto Diagnose = [&](unsigned Reg, const DebugLoc &DL) {
     const Function &F = MF.getFunction();
     F.getContext().diagnose(DiagnosticInfoRegAllocFailure(
@@ -457,35 +464,65 @@ void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
         F, DL));
   };
 
-  for (const MachineBasicBlock &MBB : MF) {
-    // Which marker each register had last, without changes since then. At the
-    // start or after a call registers have the values that get takes.
-    MarkerKind Last[8];
-    std::fill(std::begin(Last), std::end(Last),
-              &MBB == &MF.front() ? MarkerKind::Get : MarkerKind::None);
+  // Which marker each register had last, without changes since then. At the
+  // start or after a call registers have the values that get takes. Branch
+  // folding can separate markers that were next to each other, so this has to
+  // be known at the end of each block.
+  using Markers = std::array<MarkerKind, 8>;
+  DenseMap<const MachineBasicBlock *, Markers> AtEnd;
+  // Return the first instruction where a value isn't in its register.
+  auto Visit = [&](const MachineBasicBlock &MBB, Markers &Last,
+                   unsigned &Reg) -> const MachineInstr * {
+    Last.fill(&MBB == &MF.front() ? MarkerKind::Get : MarkerKind::None);
+    bool IsFirst = &MBB != &MF.front();
+    for (const MachineBasicBlock *Pred : MBB.predecessors()) {
+      auto It = AtEnd.find(Pred);
+      // Not visited yet, or it can't be reached.
+      if (It == AtEnd.end())
+        continue;
+      for (auto [Marker, Other] : zip(Last, It->second))
+        Marker = IsFirst || Marker == Other ? Other : MarkerKind::None;
+      IsFirst = false;
+    }
     for (const MachineInstr &MI : MBB) {
       MarkerKind Kind = getMarkerKind(MI.getOpcode());
       if (Kind != MarkerKind::None) {
-        unsigned Reg = MI.getOperand(0).getReg() - RISCV::LReg0;
+        Reg = MI.getOperand(0).getReg() - RISCV::LReg0;
         if ((Kind == MarkerKind::Take && Last[Reg] != MarkerKind::Hold) ||
             (Kind == MarkerKind::Get && Last[Reg] != MarkerKind::Get))
-          return Diagnose(Reg, MI.getDebugLoc());
+          return &MI;
         Last[Reg] = Kind;
         continue;
       }
       if (MI.isCall()) {
-        std::fill(std::begin(Last), std::end(Last), MarkerKind::Get);
+        Last.fill(MarkerKind::Get);
         continue;
       }
-      for (unsigned Reg = 0; Reg != 8; ++Reg) {
+      for (Reg = 0; Reg != 8; ++Reg) {
         if (!MI.modifiesRegister(RISCV::LReg0 + Reg, TRI))
           continue;
         if (Last[Reg] == MarkerKind::Keep)
-          return Diagnose(Reg, MI.getDebugLoc());
+          return &MI;
         Last[Reg] = MarkerKind::None;
       }
     }
-  }
+    return nullptr;
+  };
+
+  ReversePostOrderTraversal<const MachineFunction *> RPOT(&MF);
+  bool Changed;
+  do {
+    Changed = false;
+    for (const MachineBasicBlock *MBB : RPOT) {
+      Markers Last;
+      unsigned Reg;
+      if (const MachineInstr *MI = Visit(*MBB, Last, Reg))
+        return Diagnose(Reg, MI->getDebugLoc());
+      auto [It, IsNew] = AtEnd.try_emplace(MBB, Last);
+      Changed |= IsNew || It->second != Last;
+      It->second = Last;
+    }
+  } while (Changed);
 }
 
 RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(uint32_t Word,
@@ -494,13 +531,13 @@ RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(uint32_t Word,
     return LaneFlagEffect::Unknown;
   const uint8_t Opcode = Word >> 24;
   switch (Opcode) {
-  case OP_MOP:
   case OP_SFPLOADMACRO:
-    return LaneFlagEffect::Unknown;
+  case OP_MOP:
+    return LaneFlagEffect::Expanded;
   case OP_REPLAY:
     // Bit 0 says whether to record.
     return (Word & 1) || !(Known & 1) ? LaneFlagEffect::Record
-                                      : LaneFlagEffect::Unknown;
+                                      : LaneFlagEffect::Expanded;
   default:
     return Opcode >= OP_SFPLOAD && Opcode <= OP_SFPARECIP
                ? LaneFlagEffect::Read
@@ -521,9 +558,10 @@ RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(uint32_t Word,
     return LaneFlagEffect::Unknown;
 
   const unsigned Mod = Word & 0xf, VD = Word >> 4 & 0xf, Imm = Word >> 12;
-  // This is stored as a template for sfploadmacro, but could also be executed.
+  // This is stored as a template for sfploadmacro. It would only be executed if
+  // the user has disabled that in the configuration.
   if (VD >= 12)
-    return LaneFlagEffect::Unknown;
+    return LaneFlagEffect::Expanded;
   switch (Opcode) {
   case OP_SFPIADD:
     // Bit 3 inverts the flags, also if bit 2 says not to set them.
@@ -559,7 +597,10 @@ RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(uint32_t Word,
 
 bool RISCVSFPU::parseInlineAsm(
     StringRef Asm, function_ref<std::optional<int64_t>(unsigned)> GetOperand,
+    function_ref<bool(unsigned)> IsOtherAddress,
     SmallVectorImpl<uint32_t> &Words) {
+  // Stores to addresses that aren't known.
+  SmallVector<StringRef, 2> Stores;
   while (!Asm.empty()) {
     StringRef Line;
     std::tie(Line, Asm) = Asm.split('\n');
@@ -568,6 +609,13 @@ bool RISCVSFPU::parseInlineAsm(
       StringRef Statement;
       std::tie(Statement, Line) = Line.split(';');
       Statement = Statement.trim();
+      // Leave out labels.
+      while (true) {
+        const size_t End = Statement.find_first_of(": \t\"");
+        if (End == StringRef::npos || Statement[End] != ':')
+          break;
+        Statement = Statement.drop_front(End + 1).ltrim();
+      }
       if (Statement.empty())
         continue;
       auto [Mnemonic, Argument] = Statement.split(' ');
@@ -596,21 +644,38 @@ bool RISCVSFPU::parseInlineAsm(
         Words.push_back(static_cast<uint32_t>(*Value));
         continue;
       }
-      if (Mnemonic.starts_with("csr") || Mnemonic.starts_with("fence"))
+      if (Mnemonic.starts_with("csr") || Mnemonic.starts_with("fence") ||
+          Mnemonic == ".reloc")
         continue;
+      if (Mnemonic == "sw" || Mnemonic == "sh" || Mnemonic == "sb") {
+        // The address is usually an operand of the form ($1).
+        StringRef Address = Argument.split(',').second.trim();
+        StringRef Operand = Address;
+        unsigned Index;
+        if (!Operand.consume_front("($") || !Operand.consume_back(")") ||
+            Operand.getAsInteger(10, Index) || !IsOtherAddress(Index))
+          Stores.push_back(Address);
+        continue;
+      }
+      if (Mnemonic == "lw") {
+        // Reading a value again to wait for the store is only useful for other
+        // addresses, not for the instruction buffer.
+        erase(Stores, Argument.split(',').second.trim());
+        continue;
+      }
       const bool PushesNothing =
           StringSwitch<bool>(Mnemonic)
               .Cases({"nop", "li", "lui", "la", "mv", "ebreak"}, true)
               .Cases({"add", "addi", "sub", "and", "andi"}, true)
               .Cases({"or", "ori", "xor", "xori", "not", "neg"}, true)
               .Cases({"sll", "slli", "srl", "srli", "sra", "srai"}, true)
-              .Cases({"lw", "lh", "lhu", "lb", "lbu"}, true)
+              .Cases({"lh", "lhu", "lb", "lbu"}, true)
               .Default(false);
       if (!PushesNothing)
         return false;
     }
   }
-  return true;
+  return Stores.empty();
 }
 
 bool RISCVSFPU::parseInlineAsm(const MachineInstr &MI,
@@ -631,7 +696,7 @@ bool RISCVSFPU::parseInlineAsm(const MachineInstr &MI,
   };
   return parseInlineAsm(
       MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName(), GetOperand,
-      Words);
+      /*IsOtherAddress=*/[](unsigned) { return false; }, Words);
 }
 
 RISCVSFPU::StoreTarget RISCVSFPU::getStoreTarget(const Value *Ptr,
@@ -647,6 +712,44 @@ RISCVSFPU::StoreTarget RISCVSFPU::getStoreTarget(const Value *Ptr,
     return Base->getName() == "__instrn_buffer" ? StoreTarget::InstrBuf
                                                 : StoreTarget::Other;
   return isa<AllocaInst>(Base) ? StoreTarget::Other : StoreTarget::Unknown;
+}
+
+/// Return the opcode of an instruction word if some term of the sum V has it.
+///
+/// Macros like TT_SETC16 add the operands to the opcode without checking their
+/// range. If they were too large, the word would be some other instruction, so
+/// assume that there is no carry.
+static std::optional<uint8_t> getOpcode(const Value *V, const DataLayout &DL,
+                                        unsigned Depth = 0) {
+  using namespace PatternMatch;
+  const KnownBits Known = computeKnownBits(V, DL);
+  const uint32_t One = Known.One.getZExtValue(),
+                 Zero = Known.Zero.getZExtValue();
+  // If bits 20 to 23 are set, that could come from a constant negative offset
+  // that has borrowed from the opcode.
+  if (((One | Zero) >> 24) == 0xff)
+    return (One >> 24) && (Zero & 0x00f00000)
+               ? std::optional<uint8_t>(One >> 24)
+               : std::nullopt;
+  const Value *A, *B;
+  constexpr unsigned MaxDepth = 6;
+  if (Depth == MaxDepth || !match(V, m_Add(m_Value(A), m_Value(B))))
+    return std::nullopt;
+  if (std::optional<uint8_t> Opcode = getOpcode(A, DL, Depth + 1))
+    return Opcode;
+  return getOpcode(B, DL, Depth + 1);
+}
+
+KnownBits RISCVSFPU::getKnownWord(const Value *V, const DataLayout &DL) {
+  KnownBits Known = computeKnownBits(V, DL);
+  if ((Known.One | Known.Zero).countl_one() >= 8)
+    return Known;
+  if (std::optional<uint8_t> Opcode = getOpcode(V, DL)) {
+    Known = KnownBits(32);
+    Known.One = static_cast<uint32_t>(*Opcode) << 24;
+    Known.Zero = static_cast<uint32_t>(static_cast<uint8_t>(~*Opcode)) << 24;
+  }
+  return Known;
 }
 
 /// Combine the effects of two instructions.
@@ -846,6 +949,13 @@ namespace {
 /// - Other uses, like a phi or the value that disabled lanes keep, need all
 ///   lanes that had the constant. Here, all lanes have to be known to be
 ///   enabled for that.
+/// Without that, one that is also in L8 to L10 can still be copied from there,
+/// because sfpmov has a modifier that copies all lanes.
+/// If that isn't enough, the same is done with the result of a simple operation
+/// whose operand is needed for longer anyway. Common subexpression elimination
+/// produces such values, even if a program computes them twice in order to need
+/// less registers.
+///
 /// The register allocator can load a constant again at any place where it is
 /// live. So it may only do that if no flags change there that matter to the
 /// uses, see allowReloads.
@@ -866,12 +976,15 @@ class RISCVSFPUConstants {
   bool isAllEnabled(const MachineBasicBlock &MBB,
                     MachineBasicBlock::const_iterator Before) const;
   bool canReload(Register Reg, const MachineInstr &MI) const;
+  MCRegister getFixedCopy(const MachineInstr &Def) const;
   void findReloadable(MachineFunction &MF);
   bool allowReloads(MachineFunction &MF);
   RegSet getLiveOut(const MachineBasicBlock &MBB);
   template <typename Fn> RegSet walk(MachineBasicBlock &MBB, Fn Visit);
   void computeLiveIn(MachineFunction &MF);
-  Register findConstant(MachineInstr &MI, const RegSet &Live, bool IsFull);
+  Register findConstant(MachineInstr &MI, const RegSet &Live, bool IsFull,
+                        bool CanCopy = false);
+  Register findRecomputable(MachineInstr &MI, const RegSet &Live);
   void reload(Register Reg, MachineInstr &MI);
   void eraseConstant(Register Reg);
   bool useConstantRegs(MachineFunction &MF);
@@ -1104,6 +1217,15 @@ bool RISCVSFPUConstants::canReload(Register Reg, const MachineInstr &MI) const {
   });
 }
 
+/// Return the read-only register that always has the constant from Def, if any.
+/// The user can change L11.
+MCRegister RISCVSFPUConstants::getFixedCopy(const MachineInstr &Def) const {
+  if (Def.getOpcode() != RISCV::PseudoSFPLI)
+    return MCRegister();
+  Register Reg = RISCVSFPU::getConstantReg(Def.getOperand(1).getImm());
+  return Reg && Reg != RISCV::LReg11 ? Reg.asMCReg() : MCRegister();
+}
+
 /// Find the constants that can be loaded again wherever they are live. If only
 /// their enabled lanes are read, that is the case as long as no lanes are
 /// enabled while the constant is live. Copies are not tied to the place where
@@ -1165,15 +1287,24 @@ static void foldConstantMerge(MachineInstr &MI, const MachineInstr &Def,
 /// Find the constant in Live that is not used for the longest time after MI, or
 /// only one that the register allocator can't load again if IsFull is not set.
 /// Loading it later has to make it dead at another instruction that isn't only
-/// such a load, or this would never end.
+/// such a load, or this would never end. If MI overwrites the constant, that is
+/// also the case if the next instruction uses it, because it isn't copied. With
+/// CanCopy, also find those that can only be copied from a read-only register.
 Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
-                                          bool IsFull) {
+                                          bool IsFull, bool CanCopy) {
   RegSet Constants;
   for (Register Reg : Live)
     if (MRI->getVRegDef(Reg)->getOpcode() == RISCV::PseudoSFPLI &&
-        (IsFull || !Reloadable.contains(Reg)) && canReload(Reg, MI))
+        (IsFull || !Reloadable.contains(Reg)) &&
+        (canReload(Reg, MI) ||
+         (CanCopy && getFixedCopy(*MRI->getVRegDef(Reg)))))
       Constants.insert(Reg);
 
+  auto IsOverwritten = [&](Register Reg) {
+    return any_of(MI.explicit_uses(), [&](const MachineOperand &MO) {
+      return MO.isReg() && MO.getReg() == Reg && MO.isTied();
+    });
+  };
   MachineBasicBlock &MBB = *MI.getParent();
   bool IsFirst = true;
   for (const MachineInstr &Next :
@@ -1183,7 +1314,9 @@ Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
     if (Next.isTerminator())
       break;
     for (const MachineOperand &MO : Next.all_uses())
-      if (IsFirst ? !isConstantMerge(Next, MO.getReg()) : Constants.size() > 1)
+      if (IsFirst ? !isConstantMerge(Next, MO.getReg()) &&
+                        !IsOverwritten(MO.getReg())
+                  : Constants.size() > 1)
         Constants.erase(MO.getReg());
     IsFirst = false;
   }
@@ -1202,16 +1335,90 @@ Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
   return Result;
 }
 
+/// Whether MI computes something from only one register, which it doesn't
+/// overwrite.
+static bool isSimpleOperation(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  default:
+    return false;
+  case RISCV::PseudoSFPABS:
+  case RISCV::PseudoSFPEXEXP:
+  case RISCV::PseudoSFPEXMAN:
+  case RISCV::PseudoSFPNOT:
+  case RISCV::PseudoSFPSETEXP_I:
+  case RISCV::PseudoSFPSETMAN_I:
+  case RISCV::PseudoSFPSETSGN_I:
+    return !MI.getOperand(1).getReg() && MI.getOperand(2).isReg() &&
+           MI.getOperand(2).getReg().isVirtual();
+  }
+}
+
+/// Find a value in Live that can be computed again later instead of keeping it
+/// after MI, without needing its operand for longer. Only look at values that
+/// are used in one block.
+Register RISCVSFPUConstants::findRecomputable(MachineInstr &MI,
+                                              const RegSet &Live) {
+  MachineBasicBlock &MBB = *MI.getParent();
+  const RegSet LiveOut = getLiveOut(MBB);
+  Register Result;
+  unsigned MaxDistance = 1;
+  for (Register Reg : Live) {
+    const MachineInstr &Def = *MRI->getVRegDef(Reg);
+    if (!isSimpleOperation(Def) || Def.getParent() != &MBB ||
+        any_of(MRI->use_nodbg_instructions(Reg),
+               [&](const MachineInstr &Use) {
+                 return Use.isPHI() || Use.getParent() != &MBB;
+               }) ||
+        !canReload(Reg, MI))
+      continue;
+    const Register Operand = Def.getOperand(2).getReg();
+    unsigned Distance = 0;
+    std::optional<unsigned> FirstUse;
+    bool IsOperandLive = LiveOut.contains(Operand);
+    for (const MachineInstr &Next :
+         make_range(std::next(MachineBasicBlock::iterator(MI)), MBB.end())) {
+      if (Next.isDebugInstr())
+        continue;
+      // Don't count what could be moved again itself, or this would never end.
+      if (Next.getOpcode() != RISCV::PseudoSFPLI && !isSimpleOperation(Next))
+        ++Distance;
+      if (Next.readsRegister(Reg, nullptr)) {
+        if (!FirstUse)
+          FirstUse = Distance;
+        IsOperandLive = LiveOut.contains(Operand);
+      }
+      IsOperandLive |= Next.readsRegister(Operand, nullptr);
+    }
+    // The order of the set must not matter.
+    if (IsOperandLive && FirstUse &&
+        (*FirstUse > MaxDistance ||
+         (*FirstUse == MaxDistance && Result &&
+          Reg.virtRegIndex() < Result.virtRegIndex()))) {
+      Result = Reg;
+      MaxDistance = *FirstUse;
+    }
+  }
+  return Result;
+}
+
 /// Change all uses of the constant Reg that can be reached from MI to use a new
 /// register, which is set just before the first of them in each basic block,
 /// and again after lanes were enabled.
 void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
   MachineInstr &Def = *MRI->getVRegDef(Reg);
   MachineBasicBlock &MBB = *MI.getParent();
+  const bool IsConstant = Def.getOpcode() == RISCV::PseudoSFPLI;
+  const bool IsCopy = IsConstant && !canReload(Reg, MI);
+  if (!IsConstant)
+    MRI->clearKillFlags(Def.getOperand(2).getReg());
 
   auto Clone = [&](MachineBasicBlock &To, MachineBasicBlock::iterator Before) {
     Register New = MRI->createVirtualRegister(MRI->getRegClass(Reg));
-    TII->reMaterialize(To, Before, New, 0, Def);
+    if (IsCopy)
+      RISCVSFPU::copyPhysReg(To, Before, Def.getDebugLoc(), New,
+                             getFixedCopy(Def), /*KillSrc=*/false, *TII);
+    else
+      TII->reMaterialize(To, Before, New, 0, Def);
     return New;
   };
   auto ReplaceIn = [&](MachineBasicBlock &In, MachineBasicBlock::iterator Begin,
@@ -1221,7 +1428,7 @@ void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
       if (Use.isPHI() || Use.isDebugInstr())
         continue;
       if (Use.readsRegister(Reg, nullptr)) {
-        if (isConstantMerge(Use, Reg)) {
+        if (IsConstant && isConstantMerge(Use, Reg)) {
           foldConstantMerge(Use, Def, *TII);
           continue;
         }
@@ -1231,7 +1438,7 @@ void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
           if (MO.getReg() == Reg)
             MO.setReg(New);
       }
-      if (IsMasked && canEnableLanes(Use))
+      if (IsMasked && !IsCopy && canEnableLanes(Use))
         New = Register();
     }
   };
@@ -1278,17 +1485,39 @@ static bool canUseReadOnlyReg(const MachineOperand &MO, Register ReadOnlyReg,
   return RC && RC->contains(ReadOnlyReg);
 }
 
+/// Whether the user's code has an instruction that certainly writes L11. That
+/// is normally -1.0. A function that needs the register for something else has
+/// to restore it before it returns, but other code could be inlined into the
+/// same function, or moved to where the other value still is.
+static bool hasWriteOfL11(const MachineFunction &MF) {
+  auto IsWrite = [](uint32_t Word) {
+    return Word >> 24 == OP_SFPCONFIG && (Word >> 4 & 0xf) == 11;
+  };
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      SmallVector<uint32_t, 4> Words;
+      if (MI.getOpcode() == RISCV::TT_TTINSN)
+        Words.push_back(MI.getOperand(0).getImm());
+      else if (MI.isInlineAsm())
+        RISCVSFPU::parseInlineAsm(MI, Words);
+      if (any_of(Words, IsWrite))
+        return true;
+    }
+  return false;
+}
+
 /// Use L8 to L11 for the constants they hold. Instruction selection does the
-/// same, but only if the use is in the same basic block.
+/// same, but only if the use is in the same basic block, and not for L11.
 bool RISCVSFPUConstants::useConstantRegs(MachineFunction &MF) {
   bool Changed = false;
+  const bool CanUseL11 = !hasWriteOfL11(MF);
   for (MachineBasicBlock &MBB : MF)
     for (MachineInstr &MI : make_early_inc_range(MBB)) {
       if (MI.getOpcode() != RISCV::PseudoSFPLI)
         continue;
       Register ConstantReg =
           RISCVSFPU::getConstantReg(MI.getOperand(1).getImm());
-      if (!ConstantReg)
+      if (!ConstantReg || (ConstantReg == RISCV::LReg11 && !CanUseL11))
         continue;
       Register Reg = MI.getOperand(0).getReg();
       for (MachineOperand &MO :
@@ -1307,6 +1536,42 @@ bool RISCVSFPUConstants::useConstantRegs(MachineFunction &MF) {
   return Changed;
 }
 
+/// Whether MI might write one of L11 to L14, for example with an sfpconfig.
+static bool canWriteReadOnlyReg(const MachineInstr &MI, MCRegister Reg,
+                                const TargetRegisterInfo *TRI) {
+  if (MI.modifiesRegister(Reg, TRI))
+    return true;
+  if (MI.getOpcode() != RISCV::TT_TTINSN)
+    return canBeSFPUInstr(MI);
+  switch (static_cast<uint32_t>(MI.getOperand(0).getImm()) >> 24) {
+  case OP_MOP:
+  case OP_REPLAY:
+  case OP_SFPCONFIG:
+  case OP_SFPLOADMACRO:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Whether anything that can follow MI might write Reg.
+static bool canBeWrittenAfter(const MachineInstr &MI, MCRegister Reg,
+                              const TargetRegisterInfo *TRI) {
+  auto CanWrite = [&](const MachineInstr &Other) {
+    return canWriteReadOnlyReg(Other, Reg, TRI);
+  };
+  const MachineBasicBlock &MBB = *MI.getParent();
+  if (any_of(make_range(std::next(MI.getIterator()), MBB.instr_end()),
+             CanWrite))
+    return true;
+  df_iterator_default_set<const MachineBasicBlock *> Visited;
+  for (const MachineBasicBlock *Succ : MBB.successors())
+    for (const MachineBasicBlock *Reached : depth_first_ext(Succ, Visited))
+      if (any_of(*Reached, CanWrite))
+        return true;
+  return false;
+}
+
 /// Read L8 to L15 directly instead of a copy, which readlreg makes. L11 to L14
 /// can change, so only do that before the next instruction that might write
 /// them.
@@ -1321,16 +1586,26 @@ bool RISCVSFPUConstants::useReadOnlyRegs(MachineFunction &MF) {
         continue;
       Register Reg = MI.getOperand(0).getReg();
       MCRegister ReadOnlyReg = RISCV::LReg0 + MI.getOperand(2).getImm();
-      for (MachineInstr &Use :
-           make_range(std::next(MachineBasicBlock::iterator(MI)), MBB.end())) {
-        for (MachineOperand &MO : Use.all_uses())
-          if (MO.getReg() == Reg && canUseReadOnlyReg(MO, ReadOnlyReg, *TII)) {
-            MO.setReg(ReadOnlyReg);
-            MO.setIsKill(false);
-            Changed = true;
-          }
-        if (Use.modifiesRegister(ReadOnlyReg, TRI) || canBeSFPUInstr(Use))
-          break;
+      auto Replace = [&](MachineOperand &MO) {
+        if (!canUseReadOnlyReg(MO, ReadOnlyReg, *TII))
+          return;
+        MO.setReg(ReadOnlyReg);
+        MO.setIsKill(false);
+        Changed = true;
+      };
+      if (!canBeWrittenAfter(MI, ReadOnlyReg, TRI)) {
+        for (MachineOperand &MO :
+             make_early_inc_range(MRI->use_nodbg_operands(Reg)))
+          Replace(MO);
+      } else {
+        for (MachineInstr &Use : make_range(
+                 std::next(MachineBasicBlock::iterator(MI)), MBB.end())) {
+          for (MachineOperand &MO : Use.all_uses())
+            if (MO.getReg() == Reg)
+              Replace(MO);
+          if (canWriteReadOnlyReg(Use, ReadOnlyReg, TRI))
+            break;
+        }
       }
       if (MRI->use_nodbg_empty(Reg)) {
         eraseConstant(Reg);
@@ -1428,6 +1703,10 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
         if (!IsFull && !(IsMasked && Live.size() == NumRegs))
           return true;
         Reg = findConstant(MI, Live, IsFull);
+        if (!Reg && IsFull)
+          Reg = findConstant(MI, Live, IsFull, /*CanCopy=*/true);
+        if (!Reg && IsFull)
+          Reg = findRecomputable(MI, Live);
         At = &MI;
         return !Reg;
       });

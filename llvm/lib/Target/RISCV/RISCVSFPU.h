@@ -18,10 +18,13 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/ValueTypes.h"
+#include "llvm/Support/KnownBits.h"
 
 namespace llvm {
 
 class Function;
+class Instruction;
+class IntrinsicInst;
 class MCInst;
 class ScheduleDAGMutation;
 class SDLoc;
@@ -42,6 +45,12 @@ inline std::string getUnsupportedMessage(StringRef Operation) {
   return (Operation + " is not supported for SFPU values: they need the SFPU "
                       "functions (llvm.riscv.tt.sfp.*)")
       .str();
+}
+
+/// The error for a program that is only right with optimization.
+inline StringRef getNeedsOptimizationMessage() {
+  return "SFPU code needs optimization, at least -O1: its values can only be "
+         "kept in registers";
 }
 
 /// Whether RC is a class of SFPU registers.
@@ -141,6 +150,11 @@ enum class LaneFlagEffect {
   Pop,
   /// Any other change of the flags, but not of how many are on the stack.
   Other,
+  /// Instructions that were programmed or recorded somewhere else, for a mop,
+  /// replay or sfploadmacro, or that are programmed by this one. Like a
+  /// function that is called, they are expected to leave all lanes enabled if
+  /// they are enabled before.
+  Expanded,
   /// Unknown instructions.
   Unknown,
   /// The same, and the next instructions are recorded.
@@ -156,15 +170,59 @@ LaneFlagEffect getLaneFlagEffect(const MachineInstr &MI);
 /// Find out what an inline assembly statement pushes to the coprocessor. This
 /// understands .ttinsn with a number or a constant operand, and common
 /// instructions that push nothing. Return false for anything else. GetOperand
-/// returns the value of a constant operand.
+/// returns the value of a constant operand, IsOtherAddress whether an operand
+/// is known to be an address outside of the instruction buffer.
 bool parseInlineAsm(StringRef Asm,
                     function_ref<std::optional<int64_t>(unsigned)> GetOperand,
+                    function_ref<bool(unsigned)> IsOtherAddress,
                     SmallVectorImpl<uint32_t> &Words);
 bool parseInlineAsm(const MachineInstr &MI, SmallVectorImpl<uint32_t> &Words);
 
 /// Where a volatile store to an address goes.
 enum class StoreTarget { InstrBuf, Other, Unknown };
 StoreTarget getStoreTarget(const Value *Ptr, uint32_t InstrBufAddress);
+
+/// Return what is known about an instruction word that is pushed.
+KnownBits getKnownWord(const Value *V, const DataLayout &DL);
+
+/// Replace Call, a llvm.riscv.tt.sfp.builtin or sfp.builtin.void, by the
+/// intrinsics that do what the builtin in SFPI does. Return the new value, or
+/// anything but null for a builtin without a result. The new instructions are
+/// appended to New, and the caller has to remove Call. If that isn't possible,
+/// for example because a modifier isn't a constant yet, return null and the
+/// reason in Error.
+Value *lowerBuiltin(IntrinsicInst &Call, SmallVectorImpl<Instruction *> &New,
+                    std::string &Error);
+
+/// Combine a multiplication or addition with the operations that compute its
+/// operands. Return the new operation, or null if there is nothing to do.
+///
+/// This is done as soon as possible: a program that computes a product twice,
+/// for two additions, wants two sfpmad, but common subexpression elimination
+/// would leave only one sfpmul.
+Value *combineMultiplyAdd(IntrinsicInst &II, IRBuilderBase &B);
+
+/// Whether Call is a builtin that should not be replaced before more is known:
+/// - sfpmul if nothing uses the result here, for example because an inline
+///   function returns it. The intrinsic could be subject to common
+///   subexpression elimination, see above.
+/// - sfpsetman_i with an immediate that isn't a constant yet, because small
+///   constants mean something else.
+bool isTooEarlyToLower(const IntrinsicInst &Call);
+
+/// Return the operands of an SFPU intrinsic that have to be known in the
+/// function where it is: modifiers, and results of comparisons.
+void getConstantArgs(const IntrinsicInst &II, SmallVectorImpl<unsigned> &Args);
+
+/// Whether an SFPU intrinsic is made to change which lanes are enabled.
+bool changesLaneFlags(const IntrinsicInst &II);
+
+/// How II changes the number of lane flags on the stack.
+int getStackChange(const IntrinsicInst &II);
+
+/// Replace all builtins that are left in F, and report those where that isn't
+/// possible. Without optimization, there is only one error in each function.
+bool lowerBuiltins(Function &F, bool IsOptimized, bool &HasError);
 
 /// Replace conditions by instructions that set the lane flags, and check and
 /// simplify the use of the flags. Remove merges where possible, and put all
@@ -188,9 +246,27 @@ void addLaneFlagOperands(MachineFunction &MF);
 /// if that is known in a function where the lane flags matter.
 bool isLoadableAnywhere(const MachineInstr &MI);
 
+/// What an instruction word does with L0 to L7, with a bit for each.
+struct RegisterUse {
+  /// It can be an SFPU instruction.
+  bool MayAccess = false;
+  /// It is not known which registers it uses.
+  bool IsUnknown = false;
+  uint8_t Reads = 0;
+  /// Registers whose old value doesn't matter if all lanes are enabled.
+  uint8_t Overwrites = 0;
+};
+
+/// Return this for a word of which only the bits in Known are known.
+RegisterUse getRegisterUse(uint32_t Word, uint32_t Known);
+
+/// Find the instructions before which all lanes are enabled.
+void findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,
+                         SmallPtrSetImpl<const Instruction *> &Out);
+
 /// Replace the intrinsics that read and write registers by name by values that
 /// are fixed to these registers where that matters.
-bool lowerNamedRegisters(Function &F);
+bool lowerNamedRegisters(Function &F, uint32_t InstrBufAddress);
 
 /// Return the address of the Tensix instruction buffer. Storing an instruction
 /// there has the same effect as executing it with .ttinsn.

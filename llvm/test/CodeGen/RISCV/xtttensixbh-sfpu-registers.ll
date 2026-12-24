@@ -28,15 +28,15 @@ define void @push() nounwind {
 define void @several() nounwind {
 ; CHECK-LABEL: several:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    sfpload L2, 0, 4, 7
-; CHECK-NEXT:    sfpload L3, 2, 4, 7
-; CHECK-NEXT:    sfpmov L1, L2, 2
-; CHECK-NEXT:    sfpmov L0, L3, 2
+; CHECK-NEXT:    sfpload L3, 0, 4, 7
+; CHECK-NEXT:    sfpload L2, 2, 4, 7
+; CHECK-NEXT:    sfpmov L1, L3, 2
+; CHECK-NEXT:    sfpmov L0, L2, 2
 ; CHECK-NEXT:    #APP
 ; CHECK-NEXT:    sfpmul24 L1, L0, L1, 0
 ; CHECK-NEXT:    #NO_APP
-; CHECK-NEXT:    sfpstore L2, 0, 4, 7
-; CHECK-NEXT:    sfpstore L3, 2, 4, 7
+; CHECK-NEXT:    sfpstore L3, 0, 4, 7
+; CHECK-NEXT:    sfpstore L2, 2, 4, 7
 ; CHECK-NEXT:    sfpstore L0, 4, 4, 7
 ; CHECK-NEXT:    sfpstore L1, 6, 4, 7
 ; CHECK-NEXT:    ret
@@ -95,8 +95,8 @@ define void @loop(i32 %n) nounwind {
 ; CHECK-NEXT:    sfpload L3, 0, 3, 7
 ; CHECK-NEXT:    sfpmad L3, L3, L0, L1, 0
 ; CHECK-NEXT:    sfpadd L2, L2, L3, 0
-; CHECK-NEXT:    .ttinsn 1157627905
 ; CHECK-NEXT:    addi a0, a0, -1
+; CHECK-NEXT:    .ttinsn 1157627905
 ; CHECK-NEXT:    bnez a0, .LBB4_1
 ; CHECK-NEXT:  # %bb.2: # %exit
 ; CHECK-NEXT:    ret

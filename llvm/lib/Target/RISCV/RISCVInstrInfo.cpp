@@ -26,6 +26,7 @@
 #include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineCombinerPattern.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/MachineTraceMetrics.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
@@ -2431,6 +2432,20 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   default:
     return get(Opcode).getSize();
   }
+}
+
+bool RISCVInstrInfo::shouldHoist(const MachineInstr &MI,
+                                 const MachineLoop *FromLoop) const {
+  // SFPU values can't be live across a call, because they can't be spilled.
+  const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
+  if (none_of(MI.defs(), [&](const MachineOperand &MO) {
+        return MO.isReg() && MO.getReg().isVirtual() &&
+               RISCVSFPU::isSFPURegClass(MRI.getRegClass(MO.getReg()));
+      }))
+    return true;
+  return none_of(FromLoop->blocks(), [](const MachineBasicBlock *MBB) {
+    return any_of(*MBB, [](const MachineInstr &I) { return I.isCall(); });
+  });
 }
 
 bool RISCVInstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {

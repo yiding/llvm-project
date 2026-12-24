@@ -858,16 +858,16 @@ define void @arecip_cond_1(i32 %n) nounwind {
 define void @lut_4(i32 %n) nounwind {
 ; CHECK-LABEL: lut_4:
 ; CHECK:       # %bb.0:
-; CHECK-NEXT:    sfpload L5, 0, 4, 7
-; CHECK-NEXT:    sfpload L4, 2, 4, 7
+; CHECK-NEXT:    sfpload L4, 0, 4, 7
+; CHECK-NEXT:    sfpload L6, 2, 4, 7
 ; CHECK-NEXT:    sfpload L0, 4, 4, 7
 ; CHECK-NEXT:    sfpload L1, 6, 4, 7
 ; CHECK-NEXT:    sfpload L2, 8, 4, 7
 ; CHECK-NEXT:    sfpload L3, 10, 4, 7
-; CHECK-NEXT:    sfpsetcc L5, 0, 0
-; CHECK-NEXT:    sfplut L4, 4
+; CHECK-NEXT:    sfpsetcc L4, 0, 0
+; CHECK-NEXT:    sfplut L6, 4
 ; CHECK-NEXT:    sfpencc 3, 10
-; CHECK-NEXT:    sfpstore L4, 0, 4, 7
+; CHECK-NEXT:    sfpstore L6, 0, 4, 7
 ; CHECK-NEXT:    ret
   %x = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0)
   %old = call <32 x float> @llvm.riscv.tt.sfp.cc.load.v32f32(<32 x float> poison, i32 4, i32 7, i32 2)

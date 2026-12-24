@@ -716,12 +716,14 @@ bool RISCVSFPU::isMergedNearby(const SDNode *N) {
 }
 
 /// Select an operand that can be any SFPU register, including those that hold
-/// constants.
+/// constants. RISCVSFPUConstants does that for L11, because it is only known
+/// there whether the user has changed that one.
 bool RISCVDAGToDAGISel::selectSFPUSrc(SDValue N, SDValue &Src) {
   Src = N;
   if (N.getOpcode() != RISCVISD::SFPU_LI)
     return true;
-  if (Register Reg = RISCVSFPU::getConstantReg(N.getConstantOperandVal(0)))
+  Register Reg = RISCVSFPU::getConstantReg(N.getConstantOperandVal(0));
+  if (Reg && Reg != RISCV::LReg11)
     Src = CurDAG->getRegister(Reg, N.getValueType());
   return true;
 }

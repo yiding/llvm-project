@@ -9,14 +9,13 @@ define void @again() nounwind {
 ; CHECK-LABEL: again:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L0, 0, 4, 7
-; CHECK-NEXT:    sfploadi L1, 1234, 2
 ; CHECK-NEXT:    sfpsetcc L0, 0, 0
-; CHECK-NEXT:    sfpmov L2, L0, 2
-; CHECK-NEXT:    sfpiadd L2, L1, 0, 4
+; CHECK-NEXT:    sfpmov L1, L0, 2
+; CHECK-NEXT:    sfpiadd L1, L0, 1234, 5
 ; CHECK-NEXT:    sfpencc 3, 10
-; CHECK-NEXT:    sfpstore L2, 0, 4, 7
+; CHECK-NEXT:    sfpstore L1, 0, 4, 7
 ; CHECK-NEXT:    sfpsetcc L0, 0, 2
-; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
+; CHECK-NEXT:    sfpiadd L0, L0, 1234, 5
 ; CHECK-NEXT:    sfpencc 3, 10
 ; CHECK-NEXT:    sfpstore L0, 2, 4, 7
 ; CHECK-NEXT:    ret
@@ -225,7 +224,7 @@ define void @wider_later() nounwind {
 ; CHECK-NEXT:    sfploadi L7, 1234, 2
 ; CHECK-NEXT:    sfpand L0, L0, L7, 1
 ; CHECK-NEXT:    sfpstore L0, 48, 4, 7
-; CHECK-NEXT:    sfpiadd L0, L7, 0, 4
+; CHECK-NEXT:    sfpiadd L0, L0, 1234, 5
 ; CHECK-NEXT:    sfpstore L0, 50, 4, 7
 ; CHECK-NEXT:    sfpstore L1, 32, 4, 7
 ; CHECK-NEXT:    sfpstore L2, 34, 4, 7
@@ -422,5 +421,91 @@ define void @halves() nounwind {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.cc.and(<32 x i32> %a, <32 x i32> %a, <32 x i32> %k)
   call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 0)
+  ret void
+}
+
+; The constants in L8 to L10 can be copied to all lanes even where some are
+; disabled. Here eight other values need all registers after the constant was
+; made, so it can't stay in one until it is needed.
+define void @fixed_copy() nounwind {
+; CHECK-LABEL: fixed_copy:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpload L2, 4, 4, 7
+; CHECK-NEXT:    sfpload L3, 6, 4, 7
+; CHECK-NEXT:    sfpload L4, 8, 4, 7
+; CHECK-NEXT:    sfpload L5, 10, 4, 7
+; CHECK-NEXT:    sfpload L6, 12, 4, 7
+; CHECK-NEXT:    sfpload L7, 14, 4, 7
+; CHECK-NEXT:    sfpsetcc L0, 0, 0
+; CHECK-NEXT:    sfpstore L0, 16, 4, 7
+; CHECK-NEXT:    sfpstore L1, 18, 4, 7
+; CHECK-NEXT:    sfpstore L2, 20, 4, 7
+; CHECK-NEXT:    sfpstore L3, 22, 4, 7
+; CHECK-NEXT:    sfpstore L4, 24, 4, 7
+; CHECK-NEXT:    sfpstore L5, 26, 4, 7
+; CHECK-NEXT:    sfpstore L6, 28, 4, 7
+; CHECK-NEXT:    sfpstore L7, 30, 4, 7
+; CHECK-NEXT:    sfpmov L0, L10, 2
+; CHECK-NEXT:    sfpload L0, 2, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    ret
+  %one = call <32 x i32> @llvm.riscv.tt.sfp.cc.splat.v32i32(<32 x i32> poison, i32 1065353216)
+  %v0 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0)
+  %v1 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 2)
+  %v2 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 4)
+  %v3 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 6)
+  %v4 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 8)
+  %v5 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 10)
+  %v6 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 12)
+  %v7 = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 14)
+  call void @llvm.riscv.tt.sfp.cc.setcc.v32i32(<32 x i32> %v0, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v0, i32 4, i32 7, i32 16)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v1, i32 4, i32 7, i32 18)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v2, i32 4, i32 7, i32 20)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v3, i32 4, i32 7, i32 22)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v4, i32 4, i32 7, i32 24)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v5, i32 4, i32 7, i32 26)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v6, i32 4, i32 7, i32 28)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %v7, i32 4, i32 7, i32 30)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> %one, i32 4, i32 7, i32 2)
+  call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 0)
+  ret void
+}
+
+; L11 has -1.0, but not if the user has an sfpconfig for it in the same function.
+define void @l11() nounwind {
+; CHECK-LABEL: l11:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 3, 7
+; CHECK-NEXT:    sfpmad L0, L0, L0, L11, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.cc.load.v32f32(<32 x float> poison, i32 3, i32 7, i32 0)
+  %m = call <32 x float> @llvm.riscv.tt.sfp.cc.splat.v32f32(<32 x float> poison, i32 3212836864)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.cc.mad(<32 x float> poison, <32 x float> %a, <32 x float> %a, <32 x float> %m, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %b, i32 3, i32 7, i32 0)
+  ret void
+}
+
+define void @changed_l11() nounwind {
+; CHECK-LABEL: changed_l11:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 3, 7
+; CHECK-NEXT:    sfploadi L1, 49024, 0
+; CHECK-NEXT:    sfpmad L2, L0, L0, L1, 0
+; CHECK-NEXT:    .ttinsn 2438289592
+; CHECK-NEXT:    sfpmad L0, L2, L0, L1, 0
+; CHECK-NEXT:    sfpstore L0, 0, 3, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x float> @llvm.riscv.tt.sfp.cc.load.v32f32(<32 x float> poison, i32 3, i32 7, i32 0)
+  %m = call <32 x float> @llvm.riscv.tt.sfp.cc.splat.v32f32(<32 x float> poison, i32 3212836864)
+  %b = call <32 x float> @llvm.riscv.tt.sfp.cc.mad(<32 x float> poison, <32 x float> %a, <32 x float> %a, <32 x float> %m, i32 0)
+  call void @llvm.riscv.tt.push(i32 2438289592)
+  %c = call <32 x float> @llvm.riscv.tt.sfp.cc.mad(<32 x float> poison, <32 x float> %b, <32 x float> %a, <32 x float> %m, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32f32(<32 x float> %c, i32 3, i32 7, i32 0)
   ret void
 }

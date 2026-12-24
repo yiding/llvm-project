@@ -345,6 +345,48 @@ static SFPUEffects getBlackholeEffects(TensixWord W) {
   return E;
 }
 
+RISCVSFPU::RegisterUse RISCVSFPU::getRegisterUse(uint32_t Word,
+                                                 uint32_t Known) {
+  RegisterUse Unknown;
+  Unknown.MayAccess = Unknown.IsUnknown = true;
+  Unknown.Reads = 0xff;
+  if ((Known >> 24) != 0xff)
+    return Unknown;
+  const TensixWord W = {Word};
+  if (W.isExpanded() || W.getOpcode() == OP_SFPLOADMACRO)
+    return Unknown;
+  if (!W.isSFPU())
+    return RegisterUse();
+  const bool IsLoad =
+      W.getOpcode() == OP_SFPLOAD || W.getOpcode() == OP_SFPLOADI;
+  // The address or immediate of a load doesn't matter.
+  if ((Known | (IsLoad ? 0xffff : 0)) != ~0u)
+    return Unknown;
+
+  RegisterUse Use;
+  Use.MayAccess = true;
+  Use.Reads = getBlackholeEffects(W).Reads;
+  unsigned VD = W.getField(4, 4);
+  switch (W.getOpcode()) {
+  default:
+    return Use;
+  case OP_SFPLOAD:
+  case OP_SFPLOADI:
+    VD = W.getField(20, 4);
+    break;
+  case OP_SFPEXEXP:
+  case OP_SFPEXMAN:
+  case OP_SFPMOV:
+  case OP_SFPABS:
+  case OP_SFPLZ:
+  case OP_SFPCAST:
+    break;
+  }
+  if (VD < 8)
+    Use.Overwrites = 1u << VD & ~Use.Reads;
+  return Use;
+}
+
 namespace {
 /// Something that is pushed to the coprocessor.
 struct Push {

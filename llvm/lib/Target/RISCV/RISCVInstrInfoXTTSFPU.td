@@ -780,7 +780,7 @@ foreach name = ["load_half", "loadi_half", "swap", "transp", "shft2_copy4",
                 "shft2_copy4_ror"] in
 def : SFPUCCIntrinsic<name, 0>;
 
-// Any SFPU value. Uses L8 to L11 for the constants they hold.
+// Any SFPU value. Uses L8 to L10 for the constants they hold.
 def sfpusrc_i : ComplexPattern<v32i32, 1, "selectSFPUSrc">;
 def sfpusrc_f : ComplexPattern<v32f32, 1, "selectSFPUSrc">;
 
