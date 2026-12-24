@@ -492,6 +492,14 @@ void InputSection::copyRelocations(Ctx &ctx, uint8_t *buf) {
     copyRelocations<ELFT, RelTy>(
         ctx, buf,
         llvm::make_range(sec->relocations.begin(), sec->relocations.end()));
+    // Scanning drops some relocations, e.g. R_RISCV_NONE. The entries left at
+    // the end stay R_*_NONE, but tools expect their offsets to be in the
+    // section too.
+    size_t num = sec->relocations.size();
+    uint64_t lastVA = sec->getVA(num ? sec->relocations.back().offset : 0);
+    for (size_t e = size / sizeof(RelTy); num < e; ++num)
+      reinterpret_cast<typename ELFT::Rela *>(buf + num * sizeof(RelTy))
+          ->r_offset = lastVA;
   } else {
     // Convert the raw relocations in the input section into Relocation objects
     // suitable to be used by copyRelocations below.
