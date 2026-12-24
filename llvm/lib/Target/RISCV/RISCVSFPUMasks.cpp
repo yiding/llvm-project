@@ -454,7 +454,8 @@ static LaneUse getLaneUse(Intrinsic::ID ID) {
 void Masks::report(const Instruction &I, const Twine &Msg) {
   HasError = true;
   if (!IsSilent)
-    F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, I.getDebugLoc()));
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, Msg + RISCVSFPU::getInlinedAt(I.getDebugLoc()), I.getDebugLoc()));
 }
 
 static std::string getPlace(const Instruction &I) {

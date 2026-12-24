@@ -54,6 +54,10 @@ inline StringRef getNeedsOptimizationMessage() {
          "kept in registers";
 }
 
+/// Return where the code at DL was inlined, for the end of a message, or "".
+/// The place itself is often in a library, and not in what the user wrote.
+std::string getInlinedAt(const DebugLoc &DL);
+
 /// Whether RC is a class of SFPU registers.
 bool isSFPURegClass(const TargetRegisterClass *RC);
 

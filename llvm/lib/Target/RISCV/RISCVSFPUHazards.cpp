@@ -842,7 +842,8 @@ bool RISCVSFPUHazards::runOnBlock(MachineBasicBlock &MBB, State &S,
             F,
             "this SFPU instruction comes too early after the previous one, so "
             "its effect is unpredictable. An sfpnop is needed between them, "
-            "but can't be inserted here",
+            "but can't be inserted here" +
+                RISCVSFPU::getInlinedAt(MI.getDebugLoc()),
             MI.getDebugLoc(), DS_Warning));
       }
       S.advance(P);

@@ -36,8 +36,12 @@ static void diagnose(SelectionDAG &DAG, const SDLoc &DL, const Twine &Msg) {
   if (RVFI->hasSFPUError())
     return;
   RVFI->setHasSFPUError();
-  DAG.getContext()->diagnose(
-      DiagnosticInfoUnsupported(MF.getFunction(), Msg, DL.getDebugLoc()));
+  // Arguments have no place.
+  const DebugLoc &Loc = DL.getDebugLoc();
+  DAG.getContext()->diagnose(DiagnosticInfoUnsupported(
+      MF.getFunction(), Msg + RISCVSFPU::getInlinedAt(Loc),
+      Loc ? DiagnosticLocation(Loc)
+          : DiagnosticLocation(MF.getFunction().getSubprogram())));
 }
 
 /// Replace the results of Op by undefined values, but keep its chain.

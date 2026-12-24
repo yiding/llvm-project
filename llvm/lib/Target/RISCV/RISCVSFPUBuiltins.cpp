@@ -692,8 +692,9 @@ bool RISCVSFPU::lowerBuiltins(Function &F, bool IsOptimized, bool &HasError) {
     if (!Res) {
       // Without optimization, all errors have the same reason.
       if (IsOptimized)
-        F.getContext().diagnose(
-            DiagnosticInfoUnsupported(F, Error, Call->getDebugLoc()));
+        F.getContext().diagnose(DiagnosticInfoUnsupported(
+            F, Error + RISCVSFPU::getInlinedAt(Call->getDebugLoc()),
+            Call->getDebugLoc()));
       else if (!HasError)
         F.getContext().diagnose(DiagnosticInfoUnsupported(
             F, getNeedsOptimizationMessage(), Call->getDebugLoc()));

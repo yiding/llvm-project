@@ -141,7 +141,8 @@ void SFPUChecker::report(const Instruction &I, const Twine &Msg,
                          bool OncePerFunction = false) {
   const DILocation *Loc = OncePerFunction ? nullptr : I.getDebugLoc().get();
   if (Reported.insert({Loc, Msg.str()}).second && !IsSilent)
-    F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, I.getDebugLoc()));
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, Msg + RISCVSFPU::getInlinedAt(I.getDebugLoc()), I.getDebugLoc()));
 }
 
 void SFPUChecker::replaceByPoison(Instruction &I) {
@@ -160,6 +161,19 @@ template <typename Fn> static void forEachWord(Instruction &I, Fn Access) {
            B.CreateConstInBoundsGEP1_32(
                B.getInt8Ty(), getLoadStorePointerOperand(&I), Idx * 4),
            commonAlignment(getLoadStoreAlignment(&I), Idx * 4));
+}
+
+/// Whether the memory at Ptr is there to pass a value to a function or to
+/// return it. Frontends do that with vectors that are larger than what they
+/// know of the CPU.
+static bool isForCall(const Value *Ptr) {
+  const Value *Object = getUnderlyingObject(Ptr);
+  if (const auto *Arg = dyn_cast<Argument>(Object))
+    return Arg->hasStructRetAttr() || Arg->getParent()->hasLocalLinkage();
+  return isa<AllocaInst>(Object) && any_of(Object->uses(), [](const Use &U) {
+           const auto *CB = dyn_cast<CallBase>(U.getUser());
+           return CB && !isa<IntrinsicInst>(CB) && CB->isArgOperand(&U);
+         });
 }
 
 void SFPUChecker::checkMemoryAccess(Instruction &I) {
@@ -205,10 +219,13 @@ void SFPUChecker::checkMemoryAccess(Instruction &I) {
     return;
 
   // Clang and rustc keep all variables on the stack first.
-  if (!IsOptimized &&
-      isa<AllocaInst>(getUnderlyingObject(getLoadStorePointerOperand(&I))))
+  const Value *Ptr = getLoadStorePointerOperand(&I);
+  if (!IsOptimized && isa<AllocaInst>(getUnderlyingObject(Ptr)))
     report(I, RISCVSFPU::getNeedsOptimizationMessage(),
            /*OncePerFunction=*/true);
+  else if (isForCall(Ptr))
+    report(I, "SFPU values can't be passed to or returned from a function that "
+              "is not inlined");
   else
     report(I, "SFPU values can't be loaded from or stored to memory, and must "
               "stay in registers");
@@ -292,7 +309,8 @@ static bool rejectSFPU(Function &F) {
       F.getContext().diagnose(DiagnosticInfoUnsupported(
           F,
           "the SFPU functions (llvm.riscv.tt.sfp.*) need a CPU with an SFPU, "
-          "like tt-bh-tensix",
+          "like tt-bh-tensix" +
+              RISCVSFPU::getInlinedAt(I.getDebugLoc()),
           I.getDebugLoc()));
     I.replaceAllUsesWith(PoisonValue::get(I.getType()));
     I.eraseFromParent();

@@ -76,6 +76,16 @@ bool RISCVSFPU::isBaseInstr(unsigned Opcode) {
   return getSFPUBaseInstr(Opcode);
 }
 
+std::string RISCVSFPU::getInlinedAt(const DebugLoc &DL) {
+  std::string Result;
+  for (const DILocation *Loc = DL ? DL->getInlinedAt() : nullptr; Loc;
+       Loc = Loc->getInlinedAt())
+    Result += (Twine(Result.empty() ? " (inlined at " : ", ") +
+               Loc->getFilename() + ":" + Twine(Loc->getLine()))
+                  .str();
+  return Result.empty() ? Result : Result + ")";
+}
+
 Register RISCVSFPU::getConstantReg(uint32_t Value) {
   switch (Value) {
   default:
@@ -390,7 +400,8 @@ void RISCVSFPU::diagnoseSpill(MachineBasicBlock &MBB,
 
   auto Diagnose = [&](const DebugLoc &DL, const Twine &Msg) {
     const Function &F = MF.getFunction();
-    F.getContext().diagnose(DiagnosticInfoRegAllocFailure(Msg, F, DL));
+    F.getContext().diagnose(
+        DiagnosticInfoRegAllocFailure(Msg + getInlinedAt(DL), F, DL));
   };
 
   // The fast allocator spills everything that is live between basic blocks.
@@ -460,7 +471,8 @@ void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
     F.getContext().diagnose(DiagnosticInfoRegAllocFailure(
         "the value of L" + Twine(Reg) +
             " can't stay in this register, because it is also needed for "
-            "another value",
+            "another value" +
+            RISCVSFPU::getInlinedAt(DL),
         F, DL));
   };
 

@@ -442,7 +442,8 @@ void LaneFlags::report(const Instruction &I, const Twine &Msg) {
   HasError = true;
   if (IsSilent)
     return;
-  F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, I.getDebugLoc()));
+  F.getContext().diagnose(DiagnosticInfoUnsupported(
+      F, Msg + RISCVSFPU::getInlinedAt(I.getDebugLoc()), I.getDebugLoc()));
 }
 
 //===----------------------------------------------------------------------===//
