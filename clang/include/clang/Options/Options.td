@@ -6002,12 +6002,21 @@ def mno_seses : Flag<["-"], "mno-seses">, Group<m_Group>,
 // Tuning options of Tenstorrent's GCC. They select optimizations that LLVM
 // either doesn't have or always does.
 foreach Opt = ["optimize-extend", "optimize-hll", "tensix-optimize-cc",
-               "tensix-optimize-combine", "tensix-optimize-dce",
-               "tensix-optimize-replay"] in {
+               "tensix-optimize-combine", "tensix-optimize-dce"] in {
   def : Flag<["-"], "mtt-"#Opt>, Group<clang_ignored_m_Group>;
   def : Flag<["-"], "mno-tt-"#Opt>, Group<clang_ignored_m_Group>;
 }
-def : Joined<["-"], "mtt-tensix-replay-buffer-size=">, Group<clang_ignored_m_Group>;
+def mtt_tensix_optimize_replay : Flag<["-"], "mtt-tensix-optimize-replay">, Group<m_Group>,
+  HelpText<"Use the replay buffer of Tenstorrent Blackhole's Tensix coprocessor "
+           "for repeated SFPU instructions (RISC-V only)">;
+def mno_tt_tensix_optimize_replay : Flag<["-"], "mno-tt-tensix-optimize-replay">, Group<m_Group>,
+  HelpText<"Don't use the replay buffer for repeated SFPU instructions (RISC-V only)">;
+def mtt_tensix_replay_buffer_size_EQ : Joined<["-"], "mtt-tensix-replay-buffer-size=">, Group<m_Group>,
+  Visibility<[ClangOption, CC1Option]>, MetaVarName<"<slots>">,
+  HelpText<"How many slots of the replay buffer can be used for repeated SFPU "
+           "instructions, 1 to 32 from the first one. The default is 16 "
+           "(RISC-V only)">,
+  MarshallingInfoInt<CodeGenOpts<"TensixReplayBufferSize">, "16">;
 
 def mrelax : Flag<["-"], "mrelax">, Group<m_Group>,
   HelpText<"Enable linker relaxation">;

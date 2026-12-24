@@ -1140,6 +1140,10 @@ public:
     if (CGM.getCodeGenOpts().CFProtectionReturn)
       Fn->addFnAttr("hw-shadow-stack");
 
+    if (const unsigned Size = CGM.getCodeGenOpts().TensixReplayBufferSize;
+        Size != 16)
+      Fn->addFnAttr("tt-tensix-replay-buffer-size", llvm::utostr(Size));
+
     const auto *Attr = FD->getAttr<RISCVInterruptAttr>();
     if (!Attr)
       return;

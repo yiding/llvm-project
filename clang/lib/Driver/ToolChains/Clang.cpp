@@ -2155,6 +2155,19 @@ void Clang::AddRISCVTargetArgs(const ArgList &Args,
                     options::OPT_mno_implicit_float, true))
     CmdArgs.push_back("-no-implicit-float");
 
+  const Arg *ReplaySize =
+      Args.getLastArg(options::OPT_mtt_tensix_replay_buffer_size_EQ);
+  unsigned Slots;
+  if (ReplaySize && (StringRef(ReplaySize->getValue()).getAsInteger(10, Slots) ||
+                     Slots < 1 || Slots > 32))
+    getToolChain().getDriver().Diag(diag::err_drv_invalid_value)
+        << ReplaySize->getSpelling() << ReplaySize->getValue();
+  if (!Args.hasFlag(options::OPT_mtt_tensix_optimize_replay,
+                    options::OPT_mno_tt_tensix_optimize_replay, true))
+    CmdArgs.push_back("-mtt-tensix-replay-buffer-size=0");
+  else if (ReplaySize)
+    ReplaySize->render(Args, CmdArgs);
+
   auto TuneCPU = riscv::getRISCVTuneCPU(getToolChain().getDriver(), Args);
   if (!TuneCPU)
     return;

@@ -1892,6 +1892,10 @@ documentation](CIR/index.md) for more information regarding ClangIR's status and
   `__builtin_rvtt_ttincrwc` and `__builtin_rvtt_synth_opcode`, which push
   instructions to the Tensix coprocessor of Tenstorrent Blackhole.
 
+- `-m[no-]tt-tensix-optimize-replay` and `-mtt-tensix-replay-buffer-size=`, which
+  were ignored, choose whether and how much of the coprocessor's replay buffer
+  is used for repeated SFPU instructions. Only half of it is used by default.
+
 #### CUDA/HIP Language Changes
 
 - HIP compilations now search `include/hipccl` and `include/libhipcxx` in the selected

@@ -384,6 +384,9 @@ VALUE_CODEGENOPT(LoopAlignment     , 32, 0, Benign) ///< Overrides default loop
                                                     ///< alignment, if not 0.
 VALUE_CODEGENOPT(StackAlignment    , 32, 0, Benign) ///< Overrides default stack
                                                     ///< alignment, if not 0.
+/// How many slots of the replay buffer of Tenstorrent's Tensix coprocessor can
+/// be used for repeated instructions.
+VALUE_CODEGENOPT(TensixReplayBufferSize, 32, 16, Benign)
 VALUE_CODEGENOPT(StackProbeSize    , 32, 4096, Benign) ///< Overrides default stack
                                                        ///< probe size, even if 0.
 CODEGENOPT(NoLoopIdiomCalls  , 1, 0, Benign) ///< Don't turn loops into library calls.
