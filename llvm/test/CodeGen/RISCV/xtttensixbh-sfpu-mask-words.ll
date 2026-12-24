@@ -98,10 +98,9 @@ define void @record_flags() nounwind {
 ; CHECK-LABEL: record_flags:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L0, 0, 4, 7
-; CHECK-NEXT:    sfppushc 0
 ; CHECK-NEXT:    sfpsetcc L0, 0, 0
 ; CHECK-NEXT:    sfpstore L0, 2, 4, 7
-; CHECK-NEXT:    sfppopc 0
+; CHECK-NEXT:    sfpencc 3, 10
 ; CHECK-NEXT:    .ttinsn 67108897
 ; CHECK-NEXT:    .ttinsn 1157627905
 ; CHECK-NEXT:    .ttinsn 2063597568

@@ -136,9 +136,7 @@ define void @record_flags() nounwind {
 ; CHECK-NEXT:    .ttinsn 67108897
 ; CHECK-NEXT:    .ttinsn 1157627905
 ; CHECK-NEXT:    .ttinsn 2063597568
-; CHECK-NEXT:    sfpmov L1, L0, 2
 ; CHECK-NEXT:    sfpload L1, 2, 4, 7
-; CHECK-NEXT:    sfpencc 3, 10
 ; CHECK-NEXT:    sfpstore L1, 4, 4, 7
 ; CHECK-NEXT:    sfpstore L0, 6, 4, 7
 ; CHECK-NEXT:    ret

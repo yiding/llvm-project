@@ -142,6 +142,8 @@ class LaneFlags {
   /// that push an element for the same sfppopc are in one class.
   DenseMap<const Instruction *, unsigned> PushNumbers;
   IntEqClasses SamePush;
+  /// What is recorded and played, if there are recordings.
+  std::optional<ReplayedWords> Replayed;
   /// Don't report another error.
   const bool IsSilent;
   bool HasError = IsSilent;
@@ -184,6 +186,7 @@ public:
             bool IsSilent)
       : F(F), DL(F.getDataLayout()), InstrBufAddress(InstrBufAddress),
         IsOptimized(IsOptimized), IsSilent(IsSilent) {}
+  void findReplayed();
   LaneFlagEffect getEffect(const Instruction &I,
                            bool FindRecordings = false) const;
   bool run();
@@ -312,11 +315,25 @@ bool LaneFlags::recordsNoFlags(const Instruction &Replay, uint32_t Word) const {
   return false;
 }
 
+/// Find out what is recorded, if there is anything.
+void LaneFlags::findReplayed() {
+  if (any_of(instructions(F), [&](const Instruction &I) {
+        const PushedWord P = getPushedWord(I, InstrBufAddress);
+        return P.Kind == PushedWord::Word &&
+               P.Known.One.lshr(24) == OP_REPLAY && P.Known.One[0];
+      }))
+    Replayed.emplace(F, ProgramWords(*F.getParent(), InstrBufAddress),
+                     InstrBufAddress);
+}
+
 /// Append the effects of all that I pushes to the coprocessor to Out. The start
 /// of a recording that doesn't matter for the flags is left out, unless
 /// FindRecordings is set.
 void LaneFlags::getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
                            bool FindRecordings) const {
+  // What is only recorded has no effect until it is played.
+  if (Replayed && !FindRecordings && Replayed->isOnlyRecorded(I))
+    return;
   auto Add = [&](LaneFlagEffect Effect, bool IsStackOp) {
     if (Effect != LaneFlagEffect::None)
       Out.push_back({Effect, IsStackOp && Effect != LaneFlagEffect::Push});
@@ -329,10 +346,17 @@ void LaneFlags::getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
       return;
     Add(Effect, Opcode == OP_SFPPUSHC || Opcode == OP_SFPPOPC);
   };
-  auto AddValue = [&](const Value *V) {
-    KnownBits Known = getKnownWord(V, DL);
+  auto AddKnown = [&](const KnownBits &Known) {
     AddWord(Known.One.getZExtValue(), (Known.One | Known.Zero).getZExtValue());
   };
+  if (Replayed && !FindRecordings)
+    if (const auto It = Replayed->Played.find(&I);
+        It != Replayed->Played.end()) {
+      for (const KnownBits &Word : It->second)
+        AddKnown(Word);
+      return;
+    }
+  auto AddValue = [&](const Value *V) { AddKnown(getKnownWord(V, DL)); };
 
   if (const auto *Store = dyn_cast<StoreInst>(&I)) {
     const Value *V = Store->getValueOperand();
@@ -1946,6 +1970,7 @@ void LaneFlags::lowerTiedOperands() {
 }
 
 bool LaneFlags::run() {
+  findReplayed();
   bool HasMerge = false;
   for (const Instruction &I : instructions(F))
     HasMerge |= getIntrinsicID(&I) == Intrinsic::riscv_tt_sfp_assign_lv;
@@ -2001,6 +2026,7 @@ bool LaneFlags::run() {
 }
 
 void LaneFlags::findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
+  findReplayed();
   analyze();
   forEachInst([&](const Instruction &I, const State &S) {
     if (!S.IsInconsistent && S.Current.areAllEnabled())
@@ -2009,6 +2035,7 @@ void LaneFlags::findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
 }
 
 void LaneFlags::findMasked(SmallPtrSetImpl<const Instruction *> &Out) {
+  findReplayed();
   analyze();
   forEachInst([&](const Instruction &I, const State &S) {
     if (!S.IsInconsistent && S.Current.IsMasked)
