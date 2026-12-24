@@ -25,7 +25,7 @@ no:
 
 ; Clang and rustc keep every variable on the stack until it is promoted. Only one
 ; error per function.
-; CHECK: error: {{.*}}in function variable {{.*}}: SFPU values can't be kept in registers without optimization
+; CHECK: error: {{.*}}in function variable {{.*}}: SFPU code needs optimization, at least -O1: its values can only be kept in registers
 define void @variable() {
   %p = alloca <32 x i32>
   %a = call <32 x i32> @llvm.riscv.tt.sfp.load(i32 4, i32 7, i32 0)

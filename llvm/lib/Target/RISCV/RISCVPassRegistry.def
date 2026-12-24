@@ -18,6 +18,7 @@
 #endif
 MODULE_PASS("riscv-asm-printer-begin", RISCVAsmPrinterBeginPass())
 MODULE_PASS("riscv-asm-printer-end", RISCVAsmPrinterEndPass())
+MODULE_PASS("riscv-inline-sfpu", RISCVInlineSFPUPass())
 MODULE_PASS("riscv-promote-constant", RISCVPromoteConstantPass(this))
 #undef MODULE_PASS
 
@@ -33,6 +34,12 @@ MODULE_PASS_WITH_PARAMS(
     },
     "final")
 #undef MODULE_PASS_WITH_PARAMS
+
+#ifndef LOOP_PASS
+#define LOOP_PASS(NAME, CREATE_PASS)
+#endif
+LOOP_PASS("riscv-unroll-sfpu", RISCVUnrollSFPUPass())
+#undef LOOP_PASS
 
 #ifndef FUNCTION_PASS
 #define FUNCTION_PASS(NAME, CREATE_PASS)

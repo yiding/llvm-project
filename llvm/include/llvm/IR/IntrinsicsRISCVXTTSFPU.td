@@ -629,4 +629,30 @@ def int_riscv_tt_sfp_cc_logic
 def int_riscv_tt_sfp_cc_apply
     : RISCVSFPUMaskedState<[], [llvm_i32_ty], [IntrNoMerge]>;
 
+//===----------------------------------------------------------------------===//
+// Operations of SFPI
+//===----------------------------------------------------------------------===//
+
+// V sfp.builtin(metadata name, arguments...), sfp.builtin.void
+//
+// The operation of __builtin_rvtt_<name>, which Tenstorrent's C++ library SFPI
+// is made of, under the lane flags. Clang emits these because the modifiers of
+// such a builtin are usually parameters of the inline functions around it. They
+// have to be constants, which select the intrinsic, but only after inlining.
+// Then this is replaced by one of the intrinsics above, see
+// RISCVSFPUBuiltins.cpp. It is an error if that isn't possible in the end.
+//
+// The arguments are those of the builtin.
+def int_riscv_tt_sfp_builtin
+    : RISCVSFPUMaskedState<[llvm_any_ty], [llvm_metadata_ty, llvm_vararg_ty],
+                           [IntrNoMerge]>;
+def int_riscv_tt_sfp_builtin_void
+    : RISCVSFPUMaskedState<[], [llvm_metadata_ty, llvm_vararg_ty],
+                           [IntrNoMerge]>;
+
+// W sfp.tuple(V...) = several SFPU values, as the only operands of builtins
+// that select one of them. SFPI has vector types for that.
+def int_riscv_tt_sfp_tuple
+    : RISCVSFPUPure<[llvm_anyvector_ty], [llvm_vararg_ty]>;
+
 } // TargetPrefix = "riscv"

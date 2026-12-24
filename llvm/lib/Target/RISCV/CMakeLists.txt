@@ -56,6 +56,7 @@ add_llvm_target(RISCVCodeGen
   RISCVFrameLowering.cpp
   RISCVGatherScatterLowering.cpp
   RISCVIndirectBranchTracking.cpp
+  RISCVInlineSFPU.cpp
   RISCVInsertReadWriteCSR.cpp
   RISCVInsertVSETVLI.cpp
   RISCVInsertWriteVXRM.cpp
@@ -78,6 +79,7 @@ add_llvm_target(RISCVCodeGen
   RISCVRedundantCopyElimination.cpp
   RISCVRegisterInfo.cpp
   RISCVSFPU.cpp
+  RISCVSFPUBuiltins.cpp
   RISCVSFPUHazards.cpp
   RISCVSFPUISel.cpp
   RISCVSFPULaneFlags.cpp

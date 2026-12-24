@@ -353,9 +353,18 @@ void RISCVTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
 
   PB.registerLateLoopOptimizationsEPCallback([=](LoopPassManager &LPM,
                                                  OptimizationLevel Level) {
-    if (Level != OptimizationLevel::O0)
+    if (Level != OptimizationLevel::O0) {
       LPM.addPass(LoopIdiomVectorizePass(LoopIdiomVectorizeStyle::Predicated));
+      LPM.addPass(RISCVUnrollSFPUPass());
+    }
   });
+
+  // After the first cleanup, and before inlining.
+  PB.registerPipelineEarlySimplificationEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase) {
+        if (Level != OptimizationLevel::O0)
+          MPM.addPass(RISCVInlineSFPUPass());
+      });
 
   // Map external names to intrinsics before anything else, and again after
   // inlining, which may have turned arguments into constants.

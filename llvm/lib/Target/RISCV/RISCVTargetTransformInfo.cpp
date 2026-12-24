@@ -8,6 +8,7 @@
 
 #include "RISCVTargetTransformInfo.h"
 #include "MCTargetDesc/RISCVMatInt.h"
+#include "RISCVSFPU.h"
 #include "RISCVVectorUtils.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
@@ -4227,6 +4228,27 @@ bool RISCVTTIImpl::areInlineCompatible(const Function *Caller,
 
 std::optional<Instruction *>
 RISCVTTIImpl::instCombineIntrinsic(InstCombiner &IC, IntrinsicInst &II) const {
+  // The modifiers may have become constants by inlining.
+  if (is_contained({Intrinsic::riscv_tt_sfp_builtin,
+                    Intrinsic::riscv_tt_sfp_builtin_void},
+                   II.getIntrinsicID())) {
+    if (RISCVSFPU::isTooEarlyToLower(II))
+      return std::nullopt;
+    SmallVector<Instruction *, 16> New;
+    std::string Error;
+    Value *Res = RISCVSFPU::lowerBuiltin(II, New, Error);
+    if (!Res)
+      return std::nullopt;
+    for (Instruction *I : New)
+      IC.addToWorklist(I);
+    if (!II.getType()->isVoidTy())
+      IC.replaceInstUsesWith(II, Res);
+    return IC.eraseInstFromFunction(II);
+  }
+
+  if (Value *New = RISCVSFPU::combineMultiplyAdd(II, IC.Builder))
+    return IC.replaceInstUsesWith(II, New);
+
   // Attach a range return attribute describing the result of vsetvli/vsetvlimax
   // so generic value analyses can reason about it. The verifier guarantees an
   // XLen result and constant VSEW/VLMUL encoding a valid vtype, so no defensive

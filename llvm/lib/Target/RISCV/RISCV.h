@@ -21,6 +21,7 @@
 #include "llvm/IR/Analysis.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
 
 namespace llvm {
 class FunctionPass;
@@ -356,6 +357,19 @@ public:
 };
 FunctionPass *createRISCVCheckSFPULegacyPass();
 void initializeRISCVCheckSFPULegacyPass(PassRegistry &);
+
+/// Marks functions that have to be inlined because of SFPU values.
+class RISCVInlineSFPUPass : public OptionalPassInfoMixin<RISCVInlineSFPUPass> {
+public:
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
+};
+
+/// Marks loops that change the depth of the stack of lane flags for unrolling.
+class RISCVUnrollSFPUPass : public OptionalPassInfoMixin<RISCVUnrollSFPUPass> {
+public:
+  PreservedAnalyses run(Loop &L, LoopAnalysisManager &AM,
+                        LoopStandardAnalysisResults &AR, LPMUpdater &U);
+};
 
 /// Maps external functions named __llvm_riscv_* to intrinsics. Calls which
 /// cannot be mapped yet are only errors if \p Final is true.

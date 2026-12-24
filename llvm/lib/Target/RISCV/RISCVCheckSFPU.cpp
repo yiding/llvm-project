@@ -33,6 +33,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 
@@ -62,6 +63,8 @@ public:
 class SFPUChecker {
   Function &F;
   bool IsOptimized;
+  /// Don't report anything.
+  bool IsSilent;
   bool Changed = false;
   // One operation in the source can be several here.
   SmallSet<std::pair<const DILocation *, std::string>, 4> Reported;
@@ -73,8 +76,10 @@ class SFPUChecker {
   void check(Instruction &I);
 
 public:
-  SFPUChecker(Function &F, bool IsOptimized) : F(F), IsOptimized(IsOptimized) {}
+  SFPUChecker(Function &F, bool IsOptimized, bool IsSilent)
+      : F(F), IsOptimized(IsOptimized), IsSilent(IsSilent) {}
   bool run();
+  bool removeTuples();
   bool hasError() const { return !Reported.empty(); }
 };
 
@@ -135,7 +140,7 @@ static std::string getGenericOperation(const Instruction &I) {
 void SFPUChecker::report(const Instruction &I, const Twine &Msg,
                          bool OncePerFunction = false) {
   const DILocation *Loc = OncePerFunction ? nullptr : I.getDebugLoc().get();
-  if (Reported.insert({Loc, Msg.str()}).second)
+  if (Reported.insert({Loc, Msg.str()}).second && !IsSilent)
     F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, I.getDebugLoc()));
 }
 
@@ -202,7 +207,7 @@ void SFPUChecker::checkMemoryAccess(Instruction &I) {
   // Clang and rustc keep all variables on the stack first.
   if (!IsOptimized &&
       isa<AllocaInst>(getUnderlyingObject(getLoadStorePointerOperand(&I))))
-    report(I, "SFPU values can't be kept in registers without optimization",
+    report(I, RISCVSFPU::getNeedsOptimizationMessage(),
            /*OncePerFunction=*/true);
   else
     report(I, "SFPU values can't be loaded from or stored to memory, and must "
@@ -253,6 +258,27 @@ bool SFPUChecker::run() {
   return Changed;
 }
 
+/// Remove the intrinsics that pack several values. The builtins that take these
+/// apart are gone already, so anything else that uses them is an error.
+bool SFPUChecker::removeTuples() {
+  bool Changed = false;
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    const auto *II = dyn_cast<IntrinsicInst>(&I);
+    if (!II || II->getIntrinsicID() != Intrinsic::riscv_tt_sfp_tuple)
+      continue;
+    if (!I.use_empty())
+      report(I,
+             IsOptimized ? "the results of an SFPU operation can only be used "
+                           "by the builtins that select one of them"
+                         : RISCVSFPU::getNeedsOptimizationMessage(),
+             /*OncePerFunction=*/!IsOptimized);
+    I.replaceAllUsesWith(PoisonValue::get(I.getType()));
+    I.eraseFromParent();
+    Changed = true;
+  }
+  return Changed;
+}
+
 /// Remove the SFPU intrinsics in a function for a CPU that doesn't have them,
 /// and report the first one.
 static bool rejectSFPU(Function &F) {
@@ -280,15 +306,18 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
     return rejectSFPU(F);
   bool IsOptimized =
       TM.getOptLevel() != CodeGenOptLevel::None && !F.hasOptNone();
-  SFPUChecker Checker(F, IsOptimized);
-  bool Changed = Checker.run();
   // Without optimization, a program that can't be compiled because of that
   // would also have errors about loops and variables that optimization removes.
+  bool HasError = false;
+  bool Changed = RISCVSFPU::lowerBuiltins(F, IsOptimized, HasError);
+  SFPUChecker Checker(F, IsOptimized, /*IsSilent=*/!IsOptimized && HasError);
+  Changed |= Checker.run();
+  Changed |= Checker.removeTuples();
   const uint32_t InstrBufAddress =
       TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress();
   Changed |= RISCVSFPU::lowerLaneFlags(F, InstrBufAddress, IsOptimized,
                                        /*HasError=*/!IsOptimized &&
-                                           Checker.hasError());
+                                           (HasError || Checker.hasError()));
   return RISCVSFPU::lowerNamedRegisters(F, InstrBufAddress) || Changed;
 }
 
