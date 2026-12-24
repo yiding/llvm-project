@@ -77,6 +77,8 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVInsertVSETVLILegacyPass(*PR);
   initializeRISCVSFPUConstantsLegacyPass(*PR);
   initializeRISCVSFPUHazardsLegacyPass(*PR);
+  initializeRISCVReplaySlotsLegacyPass(*PR);
+  initializeRISCVSFPUReplayLegacyPass(*PR);
   initializeRISCVInsertReadWriteCSRLegacyPass(*PR);
   initializeRISCVInsertWriteVXRMLegacyPass(*PR);
   initializeRISCVLandingPadSetupLegacyPass(*PR);
@@ -434,6 +436,8 @@ void RISCVPassConfig::addIRPasses() {
   addPass(createRISCVCheckAtomicsLegacyPass());
   addPass(createRISCVCheckVectorOpsLegacyPass());
   addPass(createRISCVCheckSFPULegacyPass());
+  if (TM->getOptLevel() != CodeGenOptLevel::None)
+    addPass(createRISCVReplaySlotsLegacyPass());
   addPass(createAtomicExpandLegacyPass());
   addPass(createRISCVZacasABIFixLegacyPass());
 
@@ -560,6 +564,9 @@ void RISCVPassConfig::addPreEmitPass2() {
   // It is before the last expansion of pseudo-instructions, as it can't see what
   // a word that is computed at run time does after its expansion.
   addPass(createRISCVSFPUHazardsLegacyPass());
+  // This doesn't change what the SFPU executes.
+  if (TM->getOptLevel() != CodeGenOptLevel::None)
+    addPass(createRISCVSFPUReplayLegacyPass());
   addPass(createRISCVExpandPseudoPreEmitLegacyPass());
 
   // Add QC Relaxation Markers as late as possible, and only for RV32

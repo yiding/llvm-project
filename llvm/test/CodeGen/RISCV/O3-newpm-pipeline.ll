@@ -22,6 +22,8 @@
 ; CHECK-NEXT:   riscv-check-atomics
 ; CHECK-NEXT:   riscv-check-vector-ops
 ; CHECK-NEXT:   riscv-check-sfpu
+; CHECK-NEXT: riscv-replay-slots
+; CHECK-NEXT: function
 ; CHECK-NEXT:   atomic-expand
 ; CHECK-NEXT:   riscv-zacas-abi-fix
 ; CHECK-NEXT:   loop-data-prefetch
@@ -139,6 +141,7 @@
 ; CHECK-NEXT:     riscv-move-merge
 ; CHECK-NEXT:     riscv-push-pop-opt
 ; CHECK-NEXT:     riscv-sfpu-hazards
+; CHECK-NEXT:     riscv-sfpu-replay
 ; CHECK-NEXT:     riscv-expand-pseudo-pre-emit
 ; RV32-NEXT:     riscv-qc-relax-marking
 ; CHECK-NEXT:     riscv-expand-pseudo-atomics

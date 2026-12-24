@@ -227,6 +227,31 @@ public:
 FunctionPass *createRISCVSFPUHazardsLegacyPass();
 void initializeRISCVSFPUHazardsLegacyPass(PassRegistry &);
 
+/// Finds out which slots of Tensix's replay buffer the program doesn't use.
+class RISCVReplaySlotsPass
+    : public OptionalPassInfoMixin<RISCVReplaySlotsPass> {
+  const RISCVTargetMachine *TM;
+
+public:
+  RISCVReplaySlotsPass(const RISCVTargetMachine *TM) : TM(TM) {}
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
+};
+ModulePass *createRISCVReplaySlotsLegacyPass();
+void initializeRISCVReplaySlotsLegacyPass(PassRegistry &);
+
+/// Replaces repeated SFPU instructions by ttreplay.
+class RISCVSFPUReplayPass : public OptionalPassInfoMixin<RISCVSFPUReplayPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF,
+                        MachineFunctionAnalysisManager &MFAM);
+
+  MachineFunctionProperties getRequiredProperties() const {
+    return MachineFunctionProperties().setNoVRegs();
+  }
+};
+FunctionPass *createRISCVSFPUReplayLegacyPass();
+void initializeRISCVSFPUReplayLegacyPass(PassRegistry &);
+
 FunctionPass *createRISCVInsertVSETVLILegacyPass();
 void initializeRISCVInsertVSETVLILegacyPass(PassRegistry &);
 extern char &RISCVInsertVSETVLILegacyID;

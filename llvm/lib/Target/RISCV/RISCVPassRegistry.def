@@ -20,6 +20,7 @@ MODULE_PASS("riscv-asm-printer-begin", RISCVAsmPrinterBeginPass())
 MODULE_PASS("riscv-asm-printer-end", RISCVAsmPrinterEndPass())
 MODULE_PASS("riscv-inline-sfpu", RISCVInlineSFPUPass())
 MODULE_PASS("riscv-promote-constant", RISCVPromoteConstantPass(this))
+MODULE_PASS("riscv-replay-slots", RISCVReplaySlotsPass(this))
 #undef MODULE_PASS
 
 #ifndef MODULE_PASS_WITH_PARAMS
@@ -93,6 +94,7 @@ MACHINE_FUNCTION_PASS("riscv-redundant-copy-elimination",
                       RISCVRedundantCopyEliminationPass())
 MACHINE_FUNCTION_PASS("riscv-sfpu-constants", RISCVSFPUConstantsPass())
 MACHINE_FUNCTION_PASS("riscv-sfpu-hazards", RISCVSFPUHazardsPass())
+MACHINE_FUNCTION_PASS("riscv-sfpu-replay", RISCVSFPUReplayPass())
 MACHINE_FUNCTION_PASS("riscv-vector-peephole", RISCVVectorPeepholePass())
 MACHINE_FUNCTION_PASS("riscv-vl-optimizer", RISCVVLOptimizerPass())
 MACHINE_FUNCTION_PASS("riscv-vmv0-elimination", RISCVVMV0EliminationPass())

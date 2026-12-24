@@ -495,6 +495,9 @@ Makes programs 10x faster by doing Special New Thing.
   External Functions" in the RISC-V target guide.
 * Added the `avoid-grevi` feature, which makes code for `XTTZbkb` run on
   Tenstorrent's simulator, where only some forms of `grevi` exist.
+* Repeated SFPU instructions for Tenstorrent Blackhole are recorded in the
+  replay buffer of the Tensix coprocessor. See "Tensix Coprocessor Instructions"
+  in the RISC-V target guide for which slots are used.
 * Atomic operations which need compare-and-swap are errors for `tt-bh` and
   `tt-bh-tensix`, which have no correct way to implement it. The new
   `no-atomic-libcalls` feature controls this.

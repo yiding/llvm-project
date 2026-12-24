@@ -743,6 +743,37 @@ otherwise access:
 There are no intrinsics for particular Tensix instructions such as `REPLAY` and
 `INCRWC`: these are pushes of a word with that instruction's encoding.
 
+With optimization, sequences of SFPU instructions which are repeated in a
+function are [recorded in the replay
+buffer](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/TensixCoprocessor/REPLAY.md)
+of the coprocessor while they are executed for the first time, and then played.
+This makes the code smaller. The coprocessor executes the same instructions in
+the same order, also if the program pushes them as words. Some rules make this
+work together with programs that use the replay buffer themselves:
+
+- Only slots 0 to 15 are used, unless the function attribute
+  `"tt-tensix-replay-buffer-size"` has another number, up to `"32"`. `"0"` turns
+  this off. In Clang, `-mtt-tensix-replay-buffer-size=` and
+  `-mno-tt-tensix-optimize-replay` set the attribute.
+- Slots which any function of the module records or plays with `REPLAY` are not
+  used. This includes every constant in the module that has the form of a
+  `REPLAY`, also as a part of a larger constant such as a structure or an array
+  of bytes, because it could be for a `MOP`.
+- No slots are used if this cannot be known: if the module calls external
+  functions or function pointers, pushes words or has inline assembly for which
+  it is not known if they contain a `REPLAY`, writes a word that is not known to
+  the configuration of the MOP expander, or passes the address of that or of the
+  instruction buffer to a function. `-Rpass-missed=riscv-replay-slots` shows the
+  reason.
+- The compiler does not notice a `REPLAY` for a `MOP` which is only computed at
+  run time and written through an address that is only known at run time, without
+  `volatile`.
+- Nothing is expected to be in the buffer after a call. Code in other modules
+  which calls functions of this one must also not expect that these slots still
+  have the same contents afterwards. Use the attribute, or `REPLAY` in this
+  module, to reserve slots that it needs.
+- An interrupt handler must not push anything if it can interrupt SFPU code.
+
 Clang provides `__builtin_rvtt_ttinsn`, `__builtin_rvtt_ttreplay`,
 `__builtin_rvtt_ttincrwc` and `__builtin_rvtt_synth_opcode`, with the signatures
 used by Tenstorrent's GCC. They differ from it in these ways:

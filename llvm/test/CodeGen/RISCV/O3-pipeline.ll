@@ -36,6 +36,8 @@
 ; CHECK-NEXT:       RISC-V check atomics
 ; CHECK-NEXT:       RISC-V check vector operations
 ; CHECK-NEXT:       RISC-V check SFPU values
+; CHECK-NEXT:     RISC-V Tensix Replay Buffer Slots
+; CHECK-NEXT:     FunctionPass Manager
 ; CHECK-NEXT:       Expand Atomic instructions
 ; CHECK-NEXT:       RISC-V Zacas ABI fix
 ; CHECK-NEXT:       Dominator Tree Construction
@@ -230,6 +232,7 @@
 ; CHECK-NEXT:       RISC-V Zcmp move merging pass
 ; CHECK-NEXT:       RISC-V Zcmp Push/Pop optimization pass
 ; CHECK-NEXT:       RISC-V SFPU Hazards
+; CHECK-NEXT:       RISC-V SFPU Replay
 ; CHECK-NEXT:       RISC-V Pseudo Instruction Expansion - Pre-Emit
 ; RV32-NEXT:        RISC-V QC Relaxation Marking
 ; CHECK-NEXT:       RISC-V Pseudo Instruction Expansion - Atomics

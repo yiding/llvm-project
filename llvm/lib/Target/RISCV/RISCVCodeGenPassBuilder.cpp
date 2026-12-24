@@ -100,6 +100,10 @@ void RISCVCodeGenPassBuilder::addIRPasses(PassManagerWrapper &PMW) {
   addFunctionPass(RISCVCheckAtomicsPass(&getTM()), PMW);
   addFunctionPass(RISCVCheckVectorOpsPass(&getTM()), PMW);
   addFunctionPass(RISCVCheckSFPUPass(&getTM()), PMW);
+  if (getOptLevel() != CodeGenOptLevel::None) {
+    flushFPMsToMPM(PMW);
+    addModulePass(RISCVReplaySlotsPass(&getTM()), PMW);
+  }
   addFunctionPass(AtomicExpandPass(TM), PMW);
   addFunctionPass(RISCVZacasABIFixPass(&getTM()), PMW);
 
@@ -306,6 +310,9 @@ void RISCVCodeGenPassBuilder::addPreEmitPass2(PassManagerWrapper &PMW) {
   // It is before the last expansion of pseudo-instructions, as it can't see what
   // a word that is computed at run time does after its expansion.
   addMachineFunctionPass(RISCVSFPUHazardsPass(), PMW);
+  // This doesn't change what the SFPU executes.
+  if (getOptLevel() != CodeGenOptLevel::None)
+    addMachineFunctionPass(RISCVSFPUReplayPass(), PMW);
   addMachineFunctionPass(RISCVExpandPseudoPreEmitPass(), PMW);
 
   // Add QC Relaxation Markers as late as possible, and only for RV32
