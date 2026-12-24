@@ -3085,6 +3085,18 @@ def OptimizeNone : InheritableAttr {
   let Documentation = [OptnoneDocs];
 }
 
+def GNUOptimize : InheritableAttr, TargetSpecificAttr<TargetRISCV> {
+  let Spellings = [GCC<"optimize">];
+  let Args = [VariadicExprArgument<"Args">];
+  let Subjects = SubjectList<[Function]>;
+  let AdditionalMembers = [{
+    /// Whether one of the arguments is this string, except for a leading "-f"
+    /// or "-".
+    bool hasOption(StringRef Option) const;
+  }];
+  let Documentation = [GNUOptimizeDocs];
+}
+
 def Overloadable : Attr {
   let Spellings = [Clang<"overloadable">];
   let Subjects = SubjectList<[Function], ErrorDiag>;

@@ -5286,6 +5286,22 @@ function table. It is only supported when using the Microsoft C++ ABI.
   }];
 }
 
+def GNUOptimizeDocs : Documentation {
+  let Category = DocCatFunction;
+  let Content = [{
+GCC's ``optimize`` attribute changes the optimization options for one function.
+Clang supports these on RISC-V, and ignores all others with a warning:
+
+- ``optimize("Os")`` optimizes the function for size,
+- ``optimize("no-jump-tables")`` compiles its ``switch`` statements without
+  tables, which need memory for data,
+- ``optimize("jump-tables")`` is the default.
+
+As with other function attributes, this has no effect on the code of the function
+where it is inlined into others.
+  }];
+}
+
 def OptnoneDocs : Documentation {
   let Category = DocCatFunction;
   let Content = [{

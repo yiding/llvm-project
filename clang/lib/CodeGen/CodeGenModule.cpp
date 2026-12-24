@@ -3387,6 +3387,12 @@ void CodeGenModule::SetLLVMFunctionAttributesForDefinition(GlobalDecl GD,
       B.addAttribute(llvm::Attribute::Hot);
     if (D->hasAttr<MinSizeAttr>())
       B.addAttribute(llvm::Attribute::MinSize);
+    if (const auto *A = D->getAttr<GNUOptimizeAttr>()) {
+      if (A->hasOption("Os") && !ShouldAddOptNone)
+        B.addAttribute(llvm::Attribute::OptimizeForSize);
+      if (A->hasOption("no-jump-tables"))
+        B.addAttribute("no-jump-tables", "true");
+    }
   }
 
   // Add `nooutline` if Outlining is disabled with a command-line flag or a

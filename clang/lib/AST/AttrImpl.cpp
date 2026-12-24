@@ -594,4 +594,16 @@ void profileAlignedAttr(const AlignedAttr &A, llvm::FoldingSetNodeID &ID,
 }
 } // namespace
 
+bool GNUOptimizeAttr::hasOption(StringRef Option) const {
+  return llvm::any_of(args(), [=](const Expr *Arg) {
+    const auto *Str = dyn_cast<StringLiteral>(Arg->IgnoreParenImpCasts());
+    if (!Str || !Str->isOrdinary())
+      return false;
+    StringRef Value = Str->getString();
+    if (!Value.consume_front("-f"))
+      Value.consume_front("-");
+    return Value == Option;
+  });
+}
+
 #include "clang/AST/AttrImpl.inc"

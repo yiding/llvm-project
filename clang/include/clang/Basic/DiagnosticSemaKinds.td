@@ -3348,6 +3348,9 @@ def warn_attribute_form_ignored : Warning<
   "%0 attribute ignored because Clang does not yet support this attribute signature">,
   InGroup<IgnoredAttributes>;
 
+def warn_gnu_optimize_ignored : Warning<
+  "optimization option %0 in attribute %1 ignored">,
+  InGroup<UnknownAttributes>;
 def warn_attribute_ignored_no_calls_in_stmt: Warning<
   "%0 attribute is ignored because there exists no call expression inside the "
   "statement">,

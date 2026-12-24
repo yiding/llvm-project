@@ -5464,6 +5464,24 @@ static void handleMinSizeAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
     D->addAttr(MinSize);
 }
 
+static void handleGNUOptimizeAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
+  if (!AL.checkAtLeastNumArgs(S, 1))
+    return;
+  SmallVector<Expr *, 2> Args;
+  for (unsigned I = 0, E = AL.getNumArgs(); I != E; ++I) {
+    Expr *Arg = AL.getArgAsExpr(I);
+    auto *A = ::new (S.Context) GNUOptimizeAttr(S.Context, AL, &Arg, 1);
+    if (A->hasOption("Os") || A->hasOption("jump-tables") ||
+        A->hasOption("no-jump-tables"))
+      Args.push_back(Arg);
+    else
+      S.Diag(Arg->getExprLoc(), diag::warn_gnu_optimize_ignored) << Arg << AL;
+  }
+  if (!Args.empty())
+    D->addAttr(::new (S.Context)
+                   GNUOptimizeAttr(S.Context, AL, Args.data(), Args.size()));
+}
+
 static void handleOptimizeNoneAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   if (OptimizeNoneAttr *Optnone = S.mergeOptimizeNoneAttr(D, AL))
     D->addAttr(Optnone);
@@ -7934,6 +7952,9 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     break;
   case ParsedAttr::AT_MinSize:
     handleMinSizeAttr(S, D, AL);
+    break;
+  case ParsedAttr::AT_GNUOptimize:
+    handleGNUOptimizeAttr(S, D, AL);
     break;
   case ParsedAttr::AT_OptimizeNone:
     handleOptimizeNoneAttr(S, D, AL);
