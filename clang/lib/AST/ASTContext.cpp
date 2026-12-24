@@ -1917,6 +1917,12 @@ CharUnits ASTContext::getDeclAlign(const Decl *D, bool ForAlignof) const {
         Align = std::max(Align, getMinGlobalAlignOfVar(TypeSize, VD));
       }
 
+    if (const auto *VD = dyn_cast<VarDecl>(D))
+      if (!ForAlignof && !isa<ParmVarDecl>(VD) &&
+          (T->isArrayType() || T->isRecordType()) &&
+          (VD->hasLocalStorage() || VD->hasDefinition()))
+        Align = std::max(Align, Target->getMinAggregateVarAlign());
+
     // Fields can be subject to extra alignment constraints, like if
     // the field is packed, the struct is packed, or the struct has a
     // a max-field-alignment constraint (#pragma pack).  So calculate
@@ -2825,8 +2831,11 @@ unsigned ASTContext::getTargetDefaultAlignForAttributeAligned() const {
 /// to a global variable of the specified type.
 unsigned ASTContext::getAlignOfGlobalVar(QualType T, const VarDecl *VD) const {
   uint64_t TypeSize = getTypeSize(T.getTypePtr());
-  return std::max(getPreferredTypeAlign(T),
-                  getMinGlobalAlignOfVar(TypeSize, VD));
+  unsigned Align =
+      std::max(getPreferredTypeAlign(T), getMinGlobalAlignOfVar(TypeSize, VD));
+  if (!VD && (T->isArrayType() || T->isRecordType()))
+    Align = std::max(Align, getTargetInfo().getMinAggregateVarAlign());
+  return Align;
 }
 
 /// getAlignOfGlobalVarInChars - Return the alignment in characters that

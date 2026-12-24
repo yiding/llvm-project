@@ -133,6 +133,7 @@ struct TransferrableTargetInfo {
   unsigned char LongAccumScale;
 
   unsigned char DefaultAlignForAttributeAligned;
+  unsigned char MinAggregateVarAlign = 0;
   unsigned char MinGlobalAlign;
 
   unsigned short SuitableAlign;
@@ -754,6 +755,11 @@ public:
   unsigned getDefaultAlignForAttributeAligned() const {
     return DefaultAlignForAttributeAligned;
   }
+
+  /// Return the minimum alignment in bits of variables of array, class or union
+  /// type, or 0. Unlike a type's alignment this only holds for variables that
+  /// are defined where the compiler sees it.
+  unsigned getMinAggregateVarAlign() const { return MinAggregateVarAlign; }
 
   /// getMinGlobalAlign - Return the minimum alignment of a global variable,
   /// unless its alignment is explicitly reduced via attributes. If \param

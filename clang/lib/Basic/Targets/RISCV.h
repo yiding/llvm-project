@@ -62,6 +62,9 @@ public:
     CPU = Name;
     if (isTTBabyCore()) {
       Char32Type = UnsignedLong;
+      // The cores have no misaligned accesses, and tt-metal accesses byte
+      // arrays through uint32_t pointers.
+      MinAggregateVarAlign = 32;
     }
     return true;
   }
