@@ -42,3 +42,8 @@ def SFPRAny : SFPURegisterClass<(sequence "LReg%u", 0, 15)>;
 // most instructions are not executed but written to the configuration as a
 // template for sfploadmacro, and this is the field for its source.
 def SFPRStore : SFPURegisterClass<(sequence "LReg%u", 0, 11)>;
+
+// Which lanes are enabled: the lane flags, whether they are used, and their
+// stack. There is no such operand in any instruction. This is only for the
+// dependences between instructions, see RISCVInstrInfoXTTSFPU.td.
+def SFPCC : RISCVReg<0, "sfpcc">;

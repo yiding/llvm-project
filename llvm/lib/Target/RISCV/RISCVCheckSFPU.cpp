@@ -75,6 +75,7 @@ class SFPUChecker {
 public:
   SFPUChecker(Function &F, bool IsOptimized) : F(F), IsOptimized(IsOptimized) {}
   bool run();
+  bool hasError() const { return !Reported.empty(); }
 };
 
 } // namespace
@@ -279,7 +280,13 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
     return rejectSFPU(F);
   bool IsOptimized =
       TM.getOptLevel() != CodeGenOptLevel::None && !F.hasOptNone();
-  bool Changed = SFPUChecker(F, IsOptimized).run();
+  SFPUChecker Checker(F, IsOptimized);
+  bool Changed = Checker.run();
+  // Without optimization, a program that can't be compiled because of that
+  // would also have errors about loops and variables that optimization removes.
+  Changed |= RISCVSFPU::lowerLaneFlags(
+      F, TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress(),
+      IsOptimized, /*HasError=*/!IsOptimized && Checker.hasError());
   return RISCVSFPU::lowerNamedRegisters(F) || Changed;
 }
 

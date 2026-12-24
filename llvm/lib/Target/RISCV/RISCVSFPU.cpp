@@ -18,6 +18,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineScheduler.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/MC/MCInst.h"
 
@@ -54,6 +55,11 @@ enum : unsigned {
 // The modifier of sfpmov that also copies the lanes that aren't enabled.
 constexpr unsigned MovAllLanes = 2;
 } // namespace
+
+namespace llvm::RISCVSFPU {
+#define GET_SFPUCCIntrinsicsTable_IMPL
+#include "RISCVGenSearchableTables.inc"
+} // namespace llvm::RISCVSFPU
 
 bool RISCVSFPU::isSFPURegClass(const TargetRegisterClass *RC) {
   return RISCV::SFPRAnyRegClass.hasSubClassEq(RC);
@@ -206,6 +212,19 @@ bool RISCVSFPU::getLoadImmValue(unsigned Mod, uint16_t Imm, uint32_t &Value) {
   }
 }
 
+/// Return the operand of MI for the lane flags that it reads, or null.
+static const MachineOperand *getLaneFlagUse(const MachineInstr &MI) {
+  for (const MachineOperand &MO : MI.implicit_operands())
+    if (MO.isReg() && MO.isUse() && MO.getReg() == RISCV::SFPCC)
+      return &MO;
+  return nullptr;
+}
+
+bool RISCVSFPU::isLoadableAnywhere(const MachineInstr &MI) {
+  const MachineOperand *MO = getLaneFlagUse(MI);
+  return !MO || MO->isUndef();
+}
+
 void RISCVSFPU::expandLoadImm(MachineBasicBlock &MBB,
                               MachineBasicBlock::iterator MBBI,
                               const TargetInstrInfo &TII) {
@@ -216,19 +235,29 @@ void RISCVSFPU::expandLoadImm(MachineBasicBlock &MBB,
   uint32_t Value = MBBI->getOperand(IsMerge ? 2 : 1).getImm();
 
   const MCInstrDesc &Load = TII.get(RISCV::PseudoSFPLOADI);
+  MachineBasicBlock::iterator First;
   unsigned Imm, Mod;
   if (getSingleLoadImm(Value, Imm, Mod)) {
-    BuildMI(MBB, MBBI, DL, Load, DstReg).addReg(OldReg).addImm(Imm).addImm(Mod);
+    First = BuildMI(MBB, MBBI, DL, Load, DstReg)
+                .addReg(OldReg)
+                .addImm(Imm)
+                .addImm(Mod);
   } else {
-    BuildMI(MBB, MBBI, DL, Load, DstReg)
-        .addReg(OldReg)
-        .addImm(Value & 0xffff)
-        .addImm(LoadUShort);
+    First = BuildMI(MBB, MBBI, DL, Load, DstReg)
+                .addReg(OldReg)
+                .addImm(Value & 0xffff)
+                .addImm(LoadUShort);
     BuildMI(MBB, MBBI, DL, Load, DstReg)
         .addReg(DstReg)
         .addImm(Value >> 16)
         .addImm(LoadUpper);
   }
+  // Even if it doesn't matter where the constant is loaded, both instructions
+  // have to stay there from now on.
+  if (getLaneFlagUse(*MBBI))
+    for (MachineInstr &MI : make_range(First, MBBI))
+      MI.addOperand(MachineOperand::CreateReg(RISCV::SFPCC, /*isDef=*/false,
+                                              /*isImp=*/true));
   MBBI->eraseFromParent();
 }
 
@@ -459,6 +488,75 @@ void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
   }
 }
 
+RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(uint32_t Word,
+                                                       uint32_t Known) {
+  if ((Known >> 24) != 0xff)
+    return LaneFlagEffect::Unknown;
+  const uint8_t Opcode = Word >> 24;
+  switch (Opcode) {
+  case OP_MOP:
+  case OP_SFPLOADMACRO:
+    return LaneFlagEffect::Unknown;
+  case OP_REPLAY:
+    // Bit 0 says whether to record.
+    return (Word & 1) || !(Known & 1) ? LaneFlagEffect::Record
+                                      : LaneFlagEffect::Unknown;
+  default:
+    return Opcode >= OP_SFPLOAD && Opcode <= OP_SFPARECIP
+               ? LaneFlagEffect::Read
+               : LaneFlagEffect::None;
+  case OP_SFPIADD:
+  case OP_SFPLZ:
+  case OP_SFPEXEXP:
+  case OP_SFPSETCC:
+  case OP_SFPGT:
+  case OP_SFPLE:
+  case OP_SFPENCC:
+  case OP_SFPPUSHC:
+  case OP_SFPPOPC:
+  case OP_SFPCOMPC:
+    break;
+  }
+  if (Known != ~0u)
+    return LaneFlagEffect::Unknown;
+
+  const unsigned Mod = Word & 0xf, VD = Word >> 4 & 0xf, Imm = Word >> 12;
+  // This is stored as a template for sfploadmacro, but could also be executed.
+  if (VD >= 12)
+    return LaneFlagEffect::Unknown;
+  switch (Opcode) {
+  case OP_SFPIADD:
+    // Bit 3 inverts the flags, also if bit 2 says not to set them.
+    return (Mod & 12) == 4 ? LaneFlagEffect::Read : LaneFlagEffect::Narrow;
+  case OP_SFPLZ:
+  case OP_SFPEXEXP:
+    // Inverting the flags of enabled lanes can also only disable them.
+    return Mod & 10 ? LaneFlagEffect::Narrow : LaneFlagEffect::Read;
+  case OP_SFPSETCC:
+    return LaneFlagEffect::Narrow;
+  case OP_SFPGT:
+  case OP_SFPLE:
+    if (Mod & 2)
+      return LaneFlagEffect::Other;
+    return Mod & 1 ? LaneFlagEffect::Narrow : LaneFlagEffect::Read;
+  case OP_SFPENCC: {
+    // Bits 0 and 1 of the modifier are about whether the flags are used, bit 3
+    // is about their value.
+    const bool AreUsed = (Mod & 3) == 0 || ((Mod & 3) == 2 && (Imm & 1));
+    const bool AreSet = !(Mod & 8) || (Imm & 2);
+    return AreUsed && AreSet ? LaneFlagEffect::EnableAll
+                             : LaneFlagEffect::Other;
+  }
+  case OP_SFPPUSHC:
+    return Mod == 0 ? LaneFlagEffect::Push : LaneFlagEffect::Other;
+  case OP_SFPPOPC:
+    return Mod == 0 ? LaneFlagEffect::Pop : LaneFlagEffect::Other;
+  case OP_SFPCOMPC:
+    return LaneFlagEffect::Complement;
+  }
+  llvm_unreachable("All other opcodes were handled above");
+}
+
 bool RISCVSFPU::parseInlineAsm(
     StringRef Asm, function_ref<std::optional<int64_t>(unsigned)> GetOperand,
     SmallVectorImpl<uint32_t> &Words) {
@@ -551,6 +649,109 @@ RISCVSFPU::StoreTarget RISCVSFPU::getStoreTarget(const Value *Ptr,
   return isa<AllocaInst>(Base) ? StoreTarget::Other : StoreTarget::Unknown;
 }
 
+/// Combine the effects of two instructions.
+static LaneFlagEffect combine(LaneFlagEffect A, LaneFlagEffect B) {
+  if (A == LaneFlagEffect::None ||
+      (A == LaneFlagEffect::Read && B != LaneFlagEffect::None))
+    return B;
+  if (B == LaneFlagEffect::None || B == LaneFlagEffect::Read || A == B)
+    return A;
+  return LaneFlagEffect::Unknown;
+}
+
+RISCVSFPU::LaneFlagEffect RISCVSFPU::getLaneFlagEffect(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case RISCV::PseudoSFPSETCC:
+  case RISCV::PseudoSFPSETCC_I:
+  case RISCV::PseudoSFPIADD_SETCC:
+  case RISCV::PseudoSFPIADD_I_SETCC:
+  case RISCV::PseudoSFPIADD_I_SETCC_RT:
+  case RISCV::PseudoSFPLZ_SETCC:
+  case RISCV::PseudoSFPEXEXP_SETCC:
+    return LaneFlagEffect::Narrow;
+  case RISCV::PseudoSFPGT_SETCC:
+  case RISCV::PseudoSFPLE_SETCC:
+  case RISCV::PseudoSFPGT_TEST:
+  case RISCV::PseudoSFPLE_TEST: {
+    int Mod = getNamedOperandIdx(MI.getOpcode(), OpName::mod);
+    return MI.getOperand(Mod).getImm() & 2 ? LaneFlagEffect::Other
+                                           : LaneFlagEffect::Narrow;
+  }
+  case RISCV::PseudoSFPENCC:
+    return getLaneFlagEffect(OP_SFPENCC << 24 |
+                             MI.getOperand(0).getImm() << 12 |
+                             MI.getOperand(1).getImm());
+  case RISCV::PseudoSFPPUSHC:
+    return getLaneFlagEffect(OP_SFPPUSHC << 24 | MI.getOperand(0).getImm());
+  case RISCV::PseudoSFPPOPC:
+    return getLaneFlagEffect(OP_SFPPOPC << 24 | MI.getOperand(0).getImm());
+  case RISCV::PseudoSFPCOMPC:
+    return LaneFlagEffect::Complement;
+  case RISCV::PseudoSFPLI:
+  case RISCV::PseudoSFPLI_MERGE:
+    return LaneFlagEffect::Read;
+  case RISCV::TT_TTINSN:
+    return getLaneFlagEffect(static_cast<uint32_t>(MI.getOperand(0).getImm()));
+  }
+  if (getBaseInstr(MI.getOpcode()))
+    return LaneFlagEffect::Read;
+  if (isRegisterMarker(MI))
+    return LaneFlagEffect::None;
+
+  if (MI.isInlineAsm()) {
+    SmallVector<uint32_t, 4> Words;
+    if (!parseInlineAsm(MI, Words))
+      return LaneFlagEffect::Unknown;
+    LaneFlagEffect Effect = LaneFlagEffect::None;
+    for (uint32_t Word : Words)
+      Effect = combine(Effect, getLaneFlagEffect(Word));
+    return Effect;
+  }
+  if (MI.mayStore() && !MI.isCall()) {
+    const uint32_t InstrBuf =
+        MI.getMF()->getSubtarget<RISCVSubtarget>().getTensixInstrBufAddress();
+    // An ordinary store can't be used for this, as C++ doesn't keep its order.
+    if (MI.memoperands_empty() || any_of(MI.memoperands(), [&](auto *MMO) {
+          return (MMO->getFlags() & MOTensixPush) ||
+                 (MMO->isVolatile() &&
+                  (!MMO->getValue() ||
+                   getStoreTarget(MMO->getValue(), InstrBuf) !=
+                       StoreTarget::Other));
+        }))
+      return LaneFlagEffect::Unknown;
+  }
+  return LaneFlagEffect::None;
+}
+
+void RISCVSFPU::addLaneFlagOperands(MachineFunction &MF) {
+  Attribute Attr = MF.getFunction().getFnAttribute(LaneFlagsAttr);
+  if (!Attr.isValid())
+    return;
+  const bool IsMasked = Attr.getValueAsString() == "masked";
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB) {
+      const LaneFlagEffect Effect = getLaneFlagEffect(MI);
+      if (Effect == LaneFlagEffect::None)
+        continue;
+      if (getLaneFlagUse(MI)) {
+        // Instruction selection doesn't know who uses the definition.
+        for (MachineOperand &MO : MI.implicit_operands())
+          if (MO.isReg() && MO.isDef() && MO.getReg() == RISCV::SFPCC)
+            MO.setIsDead(false);
+        continue;
+      }
+      // A constant for all lanes can be loaded anywhere.
+      if (MI.getOpcode() == RISCV::PseudoSFPLI && !IsMasked)
+        continue;
+      if (Effect != LaneFlagEffect::Read)
+        MI.addOperand(MF, MachineOperand::CreateReg(RISCV::SFPCC,
+                                                    /*isDef=*/true,
+                                                    /*isImp=*/true));
+      MI.addOperand(MF, MachineOperand::CreateReg(RISCV::SFPCC, /*isDef=*/false,
+                                                  /*isImp=*/true));
+    }
+}
+
 /// Whether MI could be an SFPU instruction that we don't know, which is written
 /// as a word or in inline assembly.
 static bool canBeSFPUInstr(const MachineInstr &MI) {
@@ -635,15 +836,42 @@ namespace {
 /// choose to spill another value, which is an error for this register class. So
 /// make sure before register allocation that all values fit, if constants can
 /// achieve that.
+///
+/// In a function that changes the lane flags, a constant is only loaded into
+/// the lanes that are enabled at that place. Loading it again is right if these
+/// include all lanes that matter to its later uses:
+/// - Most uses only read lanes that are enabled there. It is always possible to
+///   load the constant just before them, and to share it with later uses as
+///   long as no other lanes are enabled in between.
+/// - Other uses, like a phi or the value that disabled lanes keep, need all
+///   lanes that had the constant. Here, all lanes have to be known to be
+///   enabled for that.
+/// The register allocator can load a constant again at any place where it is
+/// live. So it may only do that if no flags change there that matter to the
+/// uses, see allowReloads.
 class RISCVSFPUConstants {
   MachineRegisterInfo *MRI = nullptr;
   const TargetInstrInfo *TII = nullptr;
   DenseMap<const MachineBasicBlock *, RegSet> LiveIn;
+  /// Whether operations depend on the lane flags, and if so the blocks where
+  /// all lanes are known to be enabled at the start.
+  bool IsMasked = false;
+  SmallPtrSet<const MachineBasicBlock *, 8> AllEnabledIn;
+  /// The constants that can be loaded again wherever they are live.
+  RegSet Reloadable;
 
+  bool readsOnlyEnabledLanes(const MachineOperand &MO,
+                             unsigned Depth = 0) const;
+  void computeAllEnabled(const MachineFunction &MF);
+  bool isAllEnabled(const MachineBasicBlock &MBB,
+                    MachineBasicBlock::const_iterator Before) const;
+  bool canReload(Register Reg, const MachineInstr &MI) const;
+  void findReloadable(MachineFunction &MF);
+  bool allowReloads(MachineFunction &MF);
   RegSet getLiveOut(const MachineBasicBlock &MBB);
   template <typename Fn> RegSet walk(MachineBasicBlock &MBB, Fn Visit);
   void computeLiveIn(MachineFunction &MF);
-  Register findConstant(MachineInstr &MI, const RegSet &Live);
+  Register findConstant(MachineInstr &MI, const RegSet &Live, bool IsFull);
   void reload(Register Reg, MachineInstr &MI);
   void eraseConstant(Register Reg);
   bool useConstantRegs(MachineFunction &MF);
@@ -743,6 +971,181 @@ void RISCVSFPUConstants::computeLiveIn(MachineFunction &MF) {
   } while (Changed);
 }
 
+/// Find the blocks where all lanes are enabled at the start on every path. This
+/// doesn't follow the stack, as the outermost condition ends with an sfpencc.
+void RISCVSFPUConstants::computeAllEnabled(const MachineFunction &MF) {
+  AllEnabledIn.clear();
+  for (const MachineBasicBlock &MBB : MF)
+    AllEnabledIn.insert(&MBB);
+  bool Changed;
+  do {
+    Changed = false;
+    for (const MachineBasicBlock &MBB : MF)
+      if (!isAllEnabled(MBB, MBB.end()))
+        for (const MachineBasicBlock *Succ : MBB.successors())
+          Changed |= AllEnabledIn.erase(Succ);
+  } while (Changed);
+}
+
+/// Whether there can be lanes that are enabled after MI but not before it.
+static bool canEnableLanes(const MachineInstr &MI) {
+  switch (RISCVSFPU::getLaneFlagEffect(MI)) {
+  case LaneFlagEffect::None:
+  case LaneFlagEffect::Read:
+  case LaneFlagEffect::Narrow:
+  case LaneFlagEffect::Push:
+    return false;
+  default:
+    return true;
+  }
+}
+
+/// Whether all lanes are known to be enabled in MBB before an instruction.
+bool RISCVSFPUConstants::isAllEnabled(
+    const MachineBasicBlock &MBB,
+    MachineBasicBlock::const_iterator Before) const {
+  bool Result = AllEnabledIn.contains(&MBB);
+  for (const MachineInstr &MI : make_range(MBB.begin(), Before))
+    switch (RISCVSFPU::getLaneFlagEffect(MI)) {
+    case LaneFlagEffect::None:
+    case LaneFlagEffect::Read:
+    case LaneFlagEffect::Push:
+      break;
+    case LaneFlagEffect::EnableAll:
+      Result = true;
+      break;
+    default:
+      Result = false;
+      break;
+    }
+  return Result;
+}
+
+/// Whether the lanes of MO that are not enabled don't matter.
+bool RISCVSFPUConstants::readsOnlyEnabledLanes(const MachineOperand &MO,
+                                               unsigned Depth) const {
+  const MachineInstr &MI = *MO.getParent();
+  const unsigned Opcode = MI.getOpcode();
+  if (!RISCVSFPU::getBaseInstr(Opcode) || MO.isImplicit())
+    return false;
+  if (MO.isTied()) {
+    // The result has them too, so look at its uses. No other lanes may be
+    // enabled before those.
+    const MachineOperand &Result =
+        MI.getOperand(MI.findTiedOperandIdx(MO.getOperandNo()));
+    if (Depth == 4 || !Result.getReg().isVirtual())
+      return false;
+    return all_of(
+        MRI->use_nodbg_operands(Result.getReg()), [&](const MachineOperand &U) {
+          const MachineInstr &Use = *U.getParent();
+          if (Use.getParent() != MI.getParent())
+            return false;
+          for (const MachineInstr &Between : make_range(
+                   std::next(MI.getIterator()), MI.getParent()->instr_end())) {
+            if (&Between == &Use)
+              return readsOnlyEnabledLanes(U, Depth + 1);
+            if (canEnableLanes(Between))
+              break;
+          }
+          return false;
+        });
+  }
+  auto GetMod = [&] {
+    return MI.getOperand(getNamedOperandIdx(Opcode, OpName::mod)).getImm();
+  };
+  switch (Opcode) {
+  default:
+    return true;
+  case RISCV::PseudoSFPSTORE:
+  case RISCV::PseudoSFPSTORE_RT:
+    // This modifier stores all lanes.
+    return GetMod() != 10;
+  case RISCV::PseudoSFPGT_SETCC:
+  case RISCV::PseudoSFPLE_SETCC:
+  case RISCV::PseudoSFPGT_TEST:
+  case RISCV::PseudoSFPLE_TEST:
+    // Bit 1 changes the top of the stack in all lanes.
+    return !(GetMod() & 2);
+  case RISCV::PseudoSFPMOV:
+  case RISCV::PseudoSFPMOV_CONFIG:
+    return GetMod() != MovAllLanes;
+  case RISCV::PseudoSFPSHFT2_LANES:
+  case RISCV::PseudoSFPSHFT2_COPY4:
+  case RISCV::PseudoSFPSHFT2_COPY4_ROR:
+  case RISCV::PseudoSFPTRANSP:
+  case RISCV::PseudoSFPCONFIG:
+    // Lanes read others.
+    return false;
+  }
+}
+
+/// Whether loading the constant Reg again for its uses after MI gives them the
+/// same value, see reload.
+bool RISCVSFPUConstants::canReload(Register Reg, const MachineInstr &MI) const {
+  if (!IsMasked)
+    return true;
+  const MachineBasicBlock &MBB = *MI.getParent();
+  const MachineInstr &Def = *MRI->getVRegDef(Reg);
+  return all_of(MRI->use_nodbg_operands(Reg), [&](const MachineOperand &MO) {
+    if (readsOnlyEnabledLanes(MO))
+      return true;
+    const MachineInstr &Use = *MO.getParent();
+    if (Use.isPHI()) {
+      const MachineBasicBlock &Pred =
+          *Use.getOperand(MO.getOperandNo() + 1).getMBB();
+      return isAllEnabled(Pred, Pred.getFirstTerminator());
+    }
+    // This one isn't changed if the definition stays in front of it.
+    if (Use.getParent() == &MBB && Def.getParent() == &MBB &&
+        none_of(make_range(std::next(MI.getIterator()), MBB.instr_end()),
+                [&](const MachineInstr &After) { return &After == &Use; }))
+      return true;
+    return isAllEnabled(*Use.getParent(), Use);
+  });
+}
+
+/// Find the constants that can be loaded again wherever they are live. If only
+/// their enabled lanes are read, that is the case as long as no lanes are
+/// enabled while the constant is live. Copies are not tied to the place where
+/// they are, so they could later be used under other flags.
+void RISCVSFPUConstants::findReloadable(MachineFunction &MF) {
+  Reloadable.clear();
+  RegSet Narrowed, Widened;
+  for (MachineBasicBlock &MBB : MF)
+    walk(MBB, [&](MachineInstr &MI, const RegSet &Live) {
+      if (canEnableLanes(MI))
+        Widened.insert_range(Live);
+      else if (RISCVSFPU::getLaneFlagEffect(MI) == LaneFlagEffect::Narrow)
+        Narrowed.insert_range(Live);
+      return true;
+    });
+
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB) {
+      if (MI.getOpcode() != RISCV::PseudoSFPLI)
+        continue;
+      Register Reg = MI.getOperand(0).getReg();
+      if (Widened.contains(Reg))
+        continue;
+      auto IsAllowed = [&](const MachineOperand &MO) {
+        return readsOnlyEnabledLanes(MO) ||
+               (!Narrowed.contains(Reg) &&
+                RISCVSFPU::getBaseInstr(MO.getParent()->getOpcode()));
+      };
+      if (all_of(MRI->use_nodbg_operands(Reg), IsAllowed))
+        Reloadable.insert(Reg);
+    }
+}
+
+/// Tell the register allocator about these constants.
+bool RISCVSFPUConstants::allowReloads(MachineFunction &MF) {
+  for (Register Reg : Reloadable)
+    for (MachineOperand &MO : MRI->getVRegDef(Reg)->implicit_operands())
+      if (MO.isReg() && MO.getReg() == RISCV::SFPCC)
+        MO.setIsUndef();
+  return !Reloadable.empty();
+}
+
 /// Whether MI merges the constant Reg into another value. It can do that
 /// without another register for the constant.
 static bool isConstantMerge(const MachineInstr &MI, Register Reg) {
@@ -759,14 +1162,16 @@ static void foldConstantMerge(MachineInstr &MI, const MachineInstr &Def,
   MI.getOperand(2).ChangeToImmediate(Def.getOperand(1).getImm());
 }
 
-/// Find the constant in Live that is not used for the longest time after MI.
+/// Find the constant in Live that is not used for the longest time after MI, or
+/// only one that the register allocator can't load again if IsFull is not set.
 /// Loading it later has to make it dead at another instruction that isn't only
 /// such a load, or this would never end.
-Register RISCVSFPUConstants::findConstant(MachineInstr &MI,
-                                          const RegSet &Live) {
+Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
+                                          bool IsFull) {
   RegSet Constants;
   for (Register Reg : Live)
-    if (MRI->getVRegDef(Reg)->getOpcode() == RISCV::PseudoSFPLI)
+    if (MRI->getVRegDef(Reg)->getOpcode() == RISCV::PseudoSFPLI &&
+        (IsFull || !Reloadable.contains(Reg)) && canReload(Reg, MI))
       Constants.insert(Reg);
 
   MachineBasicBlock &MBB = *MI.getParent();
@@ -798,7 +1203,8 @@ Register RISCVSFPUConstants::findConstant(MachineInstr &MI,
 }
 
 /// Change all uses of the constant Reg that can be reached from MI to use a new
-/// register, which is set just before the first of them in each basic block.
+/// register, which is set just before the first of them in each basic block,
+/// and again after lanes were enabled.
 void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
   MachineInstr &Def = *MRI->getVRegDef(Reg);
   MachineBasicBlock &MBB = *MI.getParent();
@@ -812,17 +1218,21 @@ void RISCVSFPUConstants::reload(Register Reg, MachineInstr &MI) {
                        MachineBasicBlock::iterator End) {
     Register New;
     for (MachineInstr &Use : make_range(Begin, End)) {
-      if (Use.isPHI() || Use.isDebugInstr() || !Use.readsRegister(Reg, nullptr))
+      if (Use.isPHI() || Use.isDebugInstr())
         continue;
-      if (isConstantMerge(Use, Reg)) {
-        foldConstantMerge(Use, Def, *TII);
-        continue;
+      if (Use.readsRegister(Reg, nullptr)) {
+        if (isConstantMerge(Use, Reg)) {
+          foldConstantMerge(Use, Def, *TII);
+          continue;
+        }
+        if (!New)
+          New = Clone(In, Use);
+        for (MachineOperand &MO : Use.all_uses())
+          if (MO.getReg() == Reg)
+            MO.setReg(New);
       }
-      if (!New)
-        New = Clone(In, Use);
-      for (MachineOperand &MO : Use.all_uses())
-        if (MO.getReg() == Reg)
-          MO.setReg(New);
+      if (IsMasked && canEnableLanes(Use))
+        New = Register();
     }
   };
 
@@ -972,6 +1382,11 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
     return false;
   MRI = &MF.getRegInfo();
   TII = STI.getInstrInfo();
+  IsMasked = MF.getFunction()
+                 .getFnAttribute(RISCVSFPU::LaneFlagsAttr)
+                 .getValueAsString() == "masked";
+  if (IsMasked)
+    computeAllEnabled(MF);
 
   // Every change ends the live range of a constant at an instruction with too
   // many live values and doesn't make another one longer, so this ends.
@@ -996,25 +1411,35 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
   Changed |= useConstantRegs(MF);
   Changed |= useReadOnlyRegs(MF);
 
-  computeLiveIn(MF);
+  auto Update = [&] {
+    computeLiveIn(MF);
+    if (IsMasked)
+      findReloadable(MF);
+  };
+  Update();
   for (MachineBasicBlock &MBB : MF) {
     while (true) {
       MachineInstr *At = nullptr;
       Register Reg;
       walk(MBB, [&](MachineInstr &MI, const RegSet &Live) {
-        if (Live.size() <= NumRegs)
+        // Copies often need one more register. The allocator then finds others
+        // to load again if it is allowed to do that.
+        const bool IsFull = Live.size() > NumRegs;
+        if (!IsFull && !(IsMasked && Live.size() == NumRegs))
           return true;
-        Reg = findConstant(MI, Live);
+        Reg = findConstant(MI, Live, IsFull);
         At = &MI;
         return !Reg;
       });
       if (!Reg)
         break;
       reload(Reg, *At);
-      computeLiveIn(MF);
+      Update();
       Changed = true;
     }
   }
+  if (IsMasked)
+    Changed |= allowReloads(MF);
   Changed |= copyFixedOperands(MF);
   return Changed;
 }

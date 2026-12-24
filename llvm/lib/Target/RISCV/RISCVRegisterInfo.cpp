@@ -206,6 +206,7 @@ BitVector RISCVRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // SFPU registers that hold constants.
   for (MCPhysReg Reg = RISCV::LReg8; Reg <= RISCV::LReg15; ++Reg)
     Reserved.set(Reg);
+  Reserved.set(RISCV::SFPCC);
 
   // SiFive VCIX state registers.
   markSuperRegs(Reserved, RISCV::SF_VCIX_STATE);

@@ -23,6 +23,7 @@
 #include "llvm/CodeGen/SelectionDAGNodes.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 using namespace llvm;
 using RISCVSFPU::isSFPUType;
@@ -181,6 +182,8 @@ static std::optional<SFPUImm> getSFPUImm(unsigned IntNo) {
   case Intrinsic::riscv_tt_sfp_iadd_i:
   case Intrinsic::riscv_tt_sfp_shft_i:
     return {{1, 12, 12, -2048, 2047}};
+  case Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc:
+    return {{2, 12, 12, -2048, 2047}};
   case Intrinsic::riscv_tt_sfp_divp2:
     // The hardware only reads 8 bits.
     return {{1, 12, 12, -128, 255}};
@@ -204,8 +207,8 @@ static StringRef checkSFPUModifiers(unsigned IntNo,
                                     function_ref<int64_t(unsigned)> Imm) {
   const StringRef Invalid = "invalid modifier of an SFPU intrinsic";
   const StringRef SetsFlags =
-      "this modifier of an SFPU intrinsic changes the lane flags, which is not "
-      "supported";
+      "this modifier of an SFPU intrinsic changes the lane flags, which needs "
+      "another intrinsic (llvm.riscv.tt.sfp.cc.*.setcc)";
   auto Check = [&](unsigned Arg, std::initializer_list<int64_t> Valid) {
     return is_contained(Valid, Imm(Arg)) ? StringRef() : Invalid;
   };
@@ -326,6 +329,31 @@ static StringRef checkSFPUModifiers(unsigned IntNo,
     return IsImm ? Check(2, {1, 3, 5, 7}) : Check(2, {0, 2, 4, 6});
   }
 
+  case Intrinsic::riscv_tt_sfp_cc_setcc:
+    return Check(1, {0, 2, 4, 6});
+  case Intrinsic::riscv_tt_sfp_cc_setcc_i:
+    return isUInt<12>(Imm(0)) ? Check(1, {1, 8}) : Invalid;
+  case Intrinsic::riscv_tt_sfp_cc_encc:
+    // Bits 0 and 1 are one field, where 3 isn't defined.
+    return isUInt<2>(Imm(0)) ? Check(1, {0, 1, 2, 8, 9, 10}) : Invalid;
+  case Intrinsic::riscv_tt_sfp_cc_pushc:
+  case Intrinsic::riscv_tt_sfp_cc_popc:
+    return isUInt<4>(Imm(0)) ? "" : Invalid;
+  case Intrinsic::riscv_tt_sfp_cc_iadd_setcc:
+    return Check(3, {0, 2, 8, 10});
+  case Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc:
+    return Check(3, {1, 9});
+  case Intrinsic::riscv_tt_sfp_cc_lz_setcc:
+    return Check(2, {2, 6, 10, 14});
+  case Intrinsic::riscv_tt_sfp_cc_exexp_setcc:
+    return Check(2, {2, 3, 10, 11});
+  case Intrinsic::riscv_tt_sfp_cc_gt_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_le_setcc:
+    return Check(3, {9, 10, 11, 14, 15});
+  case Intrinsic::riscv_tt_sfp_cc_gt_test:
+  case Intrinsic::riscv_tt_sfp_cc_le_test:
+    return Check(2, {1, 2, 3, 6, 7});
+
   case Intrinsic::riscv_tt_sfp_readlreg:
     return isUInt<4>(Imm(0)) ? "" : "invalid SFPU register";
   case Intrinsic::riscv_tt_sfp_writelreg:
@@ -340,6 +368,71 @@ static bool isUnsupportedLaneConfig(unsigned Mod, uint64_t Value) {
   return (Mod & 6) != 4 && (Value & (EnableDestIndex | RowMask));
 }
 
+/// Return SFPU_LI for a constant in all lanes.
+static SDValue getLoadImm(uint32_t Value, EVT VT, const SDLoc &DL,
+                          SelectionDAG &DAG) {
+  return DAG.getNode(
+      RISCVISD::SFPU_LI, DL, VT,
+      DAG.getSignedTargetConstant(static_cast<int32_t>(Value), DL, MVT::i32));
+}
+
+/// Return an immediate that is only known at run time. The other bits of the
+/// instruction depend on the registers that are used, so they are only added in
+/// the end.
+static SDValue getRunTimeImm(SDValue Value, unsigned Shift, unsigned Width,
+                             const SDLoc &DL, SelectionDAG &DAG) {
+  uint32_t Mask = maskTrailingOnes<uint32_t>(Width) << Shift;
+  if (Shift)
+    Value = DAG.getNode(ISD::SHL, DL, MVT::i32, Value,
+                        DAG.getShiftAmountConstant(Shift, MVT::i32, DL));
+  Value = DAG.getNode(ISD::AND, DL, MVT::i32, Value,
+                      DAG.getConstant(Mask, DL, MVT::i32));
+  return DAG.getNode(RISCVISD::SFPU_RT_IMM, DL, MVT::i32, Value,
+                     RISCVSFPU::getInstrBuf(DL, DAG));
+}
+
+/// Lower splat or, if Old isn't null, cc.splat. Constants are one node.
+/// Anything else is loaded in two halves. Return the value and the chain.
+static std::pair<SDValue, SDValue> lowerSplat(SDValue Value, SDValue Old,
+                                              SDValue Chain, EVT VT,
+                                              const SDLoc &DL,
+                                              SelectionDAG &DAG) {
+  // Do New only in enabled lanes if necessary.
+  auto Merge = [&](SDValue OldVal, SDValue New) {
+    if (!Old)
+      return New;
+    SDValue Res =
+        DAG.getNode(RISCVISD::SFPU_CC, DL, DAG.getVTList(VT, MVT::Other),
+                    {Chain, OldVal, New});
+    Chain = Res.getValue(1);
+    return Res;
+  };
+  if (auto *C = dyn_cast<ConstantSDNode>(Value))
+    if (Old)
+      return {Merge(Old, getLoadImm(C->getZExtValue(), VT, DL, DAG)), Chain};
+
+  auto GetIntrinsic = [&](Intrinsic::ID ID, ArrayRef<SDValue> IntArgs) {
+    SmallVector<SDValue, 4> Ops = {DAG.getTargetConstant(ID, DL, MVT::i32)};
+    Ops.append(IntArgs.begin(), IntArgs.end());
+    return DAG.getNode(ISD::INTRINSIC_WO_CHAIN, DL, VT, Ops);
+  };
+  SDValue Low = DAG.getNode(ISD::AND, DL, MVT::i32, Value,
+                            DAG.getConstant(0xffff, DL, MVT::i32));
+  SDValue High = DAG.getNode(ISD::SRL, DL, MVT::i32, Value,
+                             DAG.getShiftAmountConstant(16, MVT::i32, DL));
+  auto GetImm = [&](SDValue V) {
+    return Old ? getRunTimeImm(V, /*Shift=*/0, /*Width=*/16, DL, DAG) : V;
+  };
+  SDValue Half = Merge(
+      Old, GetIntrinsic(Intrinsic::riscv_tt_sfp_loadi,
+                        {DAG.getTargetConstant(2, DL, MVT::i32), GetImm(Low)}));
+  SDValue Res =
+      Merge(Half, GetIntrinsic(Intrinsic::riscv_tt_sfp_loadi_half,
+                               {Half, DAG.getTargetConstant(8, DL, MVT::i32),
+                                GetImm(High)}));
+  return {Res, Chain};
+}
+
 SDValue RISCVTargetLowering::lowerSFPUIntrinsic(SDValue Op,
                                                 SelectionDAG &DAG) const {
   bool HasChain = Op.getOpcode() != ISD::INTRINSIC_WO_CHAIN;
@@ -347,6 +440,19 @@ SDValue RISCVTargetLowering::lowerSFPUIntrinsic(SDValue Op,
   unsigned IntNo = Op.getConstantOperandVal(FirstArg - 1);
   ArrayRef<SDUse> Args = Op->ops().drop_front(FirstArg);
   SDLoc DL(Op);
+
+  // An operation under the lane flags is lowered to the same one for all lanes
+  // and a node that merges its result.
+  const auto *CCInfo = RISCVSFPU::getSFPUCCIntrinsicInfo(IntNo);
+  SDValue Old;
+  if (CCInfo) {
+    IntNo = CCInfo->AllLanes;
+    if (CCInfo->HasOld) {
+      Old = Args.front();
+      Args = Args.drop_front();
+      ++FirstArg;
+    }
+  }
 
   auto Error = [&](const Twine &Msg) {
     diagnose(DAG, DL, Msg);
@@ -362,65 +468,79 @@ SDValue RISCVTargetLowering::lowerSFPUIntrinsic(SDValue Op,
   switch (IntNo) {
   case Intrinsic::riscv_tt_sfp_assign_lv: {
     // Drop the chain so that this can be combined with the operation that
-    // computes the new value. Nothing in a function changes the lane flags yet.
+    // computes the new value. RISCVSFPULaneFlags has replaced this intrinsic if
+    // something in the function could change the lane flags.
     SDValue Merge = DAG.getNode(RISCVISD::SFPU_ASSIGN_LV, DL, Op.getValueType(),
                                 Args[0], Args[1]);
     return DAG.getMergeValues({Merge, Op.getOperand(0)}, DL);
   }
   case Intrinsic::riscv_tt_sfp_splat: {
-    // Constants are combined to SFPU_LI. Anything else is loaded in two halves.
-    EVT VT = Op.getValueType();
-    auto GetIntrinsic = [&](Intrinsic::ID ID, ArrayRef<SDValue> IntArgs) {
-      SmallVector<SDValue, 4> Ops = {DAG.getTargetConstant(ID, DL, MVT::i32)};
-      Ops.append(IntArgs.begin(), IntArgs.end());
-      return DAG.getNode(ISD::INTRINSIC_WO_CHAIN, DL, VT, Ops);
-    };
-    SDValue Low = DAG.getNode(ISD::AND, DL, MVT::i32, Args[0],
-                              DAG.getConstant(0xffff, DL, MVT::i32));
-    SDValue High = DAG.getNode(ISD::SRL, DL, MVT::i32, Args[0],
-                               DAG.getShiftAmountConstant(16, MVT::i32, DL));
-    SDValue Old = GetIntrinsic(Intrinsic::riscv_tt_sfp_loadi,
-                               {DAG.getTargetConstant(2, DL, MVT::i32), Low});
-    return GetIntrinsic(Intrinsic::riscv_tt_sfp_loadi_half,
-                        {Old, DAG.getTargetConstant(8, DL, MVT::i32), High});
+    auto [Value, Chain] =
+        lowerSplat(Args[0], Old, HasChain ? Op.getOperand(0) : SDValue(),
+                   Op.getValueType(), DL, DAG);
+    return HasChain ? DAG.getMergeValues({Value, Chain}, DL) : Value;
   }
-  }
-
-  std::optional<SFPUImm> Imm = getSFPUImm(IntNo);
-  if (!Imm)
+  // These are selected directly, as they have several results.
+  case Intrinsic::riscv_tt_sfp_swap:
+  case Intrinsic::riscv_tt_sfp_transp:
+  case Intrinsic::riscv_tt_sfp_shft2_copy4:
+  case Intrinsic::riscv_tt_sfp_shft2_copy4_ror:
     return SDValue();
-  SDValue Value = Args[Imm->Arg];
-  if (Value.getOpcode() == ISD::TargetConstant ||
-      Value.getOpcode() == RISCVISD::SFPU_RT_IMM)
-    return Op;
-
-  SmallVector<SDValue, 8> Ops(Op->op_values());
-  if (auto *C = dyn_cast<ConstantSDNode>(Value)) {
-    int64_t ImmVal = C->getSExtValue();
-    if (ImmVal < Imm->Min || ImmVal > Imm->Max)
-      return Error("the immediate operand " + Twine(ImmVal) +
-                   " of an SFPU intrinsic is not in the range from " +
-                   Twine(Imm->Min) + " to " + Twine(Imm->Max));
-    if (IntNo == Intrinsic::riscv_tt_sfp_writeconfig_i &&
-        Args[1].getNode()->getAsZExtVal() == 15 &&
-        isUnsupportedLaneConfig(Args[2].getNode()->getAsZExtVal(), ImmVal))
-      return Error("this SFPU lane configuration is not supported, as it "
-                   "changes which lanes or registers are written");
-    Value = DAG.getSignedTargetConstant(ImmVal, DL, MVT::i32);
-  } else {
-    // The other bits of the instruction depend on the registers that are used,
-    // so they are only added in the end.
-    uint32_t Mask = maskTrailingOnes<uint32_t>(Imm->Width) << Imm->Shift;
-    if (Imm->Shift)
-      Value = DAG.getNode(ISD::SHL, DL, MVT::i32, Value,
-                          DAG.getShiftAmountConstant(Imm->Shift, MVT::i32, DL));
-    Value = DAG.getNode(ISD::AND, DL, MVT::i32, Value,
-                        DAG.getConstant(Mask, DL, MVT::i32));
-    Value = DAG.getNode(RISCVISD::SFPU_RT_IMM, DL, MVT::i32, Value,
-                        RISCVSFPU::getInstrBuf(DL, DAG));
   }
-  Ops[FirstArg + Imm->Arg] = Value;
-  return DAG.getNode(Op.getOpcode(), DL, Op->getVTList(), Ops);
+
+  SmallVector<SDValue, 8> NewArgs(Args.begin(), Args.end());
+  bool Changed = false;
+  if (std::optional<SFPUImm> Imm = getSFPUImm(IntNo)) {
+    SDValue &Value = NewArgs[Imm->Arg];
+    if (Value.getOpcode() == ISD::TargetConstant ||
+        Value.getOpcode() == RISCVISD::SFPU_RT_IMM) {
+      // This is already lowered.
+    } else if (auto *C = dyn_cast<ConstantSDNode>(Value)) {
+      int64_t ImmVal = C->getSExtValue();
+      if (ImmVal < Imm->Min || ImmVal > Imm->Max)
+        return Error("the immediate operand " + Twine(ImmVal) +
+                     " of an SFPU intrinsic is not in the range from " +
+                     Twine(Imm->Min) + " to " + Twine(Imm->Max));
+      if (IntNo == Intrinsic::riscv_tt_sfp_writeconfig_i &&
+          Args[1].getNode()->getAsZExtVal() == 15 &&
+          isUnsupportedLaneConfig(Args[2].getNode()->getAsZExtVal(), ImmVal))
+        return Error("this SFPU lane configuration is not supported, as it "
+                     "changes which lanes or registers are written");
+      Value = DAG.getSignedTargetConstant(ImmVal, DL, MVT::i32);
+      Changed = true;
+    } else {
+      Value = getRunTimeImm(Value, Imm->Shift, Imm->Width, DL, DAG);
+      Changed = true;
+    }
+  }
+
+  SDValue ID = DAG.getTargetConstant(IntNo, DL, MVT::i32);
+  if (!CCInfo) {
+    if (!Changed)
+      return SDValue();
+    SmallVector<SDValue, 8> Ops;
+    if (HasChain)
+      Ops.push_back(Op.getOperand(0));
+    Ops.push_back(ID);
+    append_range(Ops, NewArgs);
+    return DAG.getNode(Op.getOpcode(), DL, Op->getVTList(), Ops);
+  }
+
+  // Those without an own operand for this keep their first input.
+  if (!CCInfo->HasOld)
+    Old = NewArgs[0];
+  EVT VT = Op.getValueType();
+  SDVTList ChainVTs = DAG.getVTList(VT, MVT::Other);
+  NewArgs.insert(NewArgs.begin(), ID);
+  if (CCInfo->IsState) {
+    NewArgs.insert(NewArgs.begin(), Op.getOperand(0));
+    SDValue New = DAG.getNode(ISD::INTRINSIC_W_CHAIN, DL, ChainVTs, NewArgs);
+    SDValue Merge = DAG.getNode(RISCVISD::SFPU_CC_STATE, DL, VT, Old, New);
+    return DAG.getMergeValues({Merge, New.getValue(1)}, DL);
+  }
+  SDValue New = DAG.getNode(ISD::INTRINSIC_WO_CHAIN, DL, VT, NewArgs);
+  return DAG.getNode(RISCVISD::SFPU_CC, DL, ChainVTs, Op.getOperand(0), Old,
+                     New);
 }
 
 void RISCVTargetLowering::adjustSFPUInstr(MachineInstr &MI) const {
@@ -500,13 +620,6 @@ bool RISCVTargetLowering::diagnoseSFPUCallValues(ArrayRef<ISD::InputArg> Ins,
 bool RISCVTargetLowering::canMergeStoresTo(unsigned AddressSpace, EVT MemVT,
                                            const MachineFunction &MF) const {
   return !Subtarget.hasVendorXTTTensixBH() || !isSFPUType(MemVT);
-}
-
-static SDValue getLoadImm(uint32_t Value, EVT VT, const SDLoc &DL,
-                          SelectionDAG &DAG) {
-  return DAG.getNode(
-      RISCVISD::SFPU_LI, DL, VT,
-      DAG.getSignedTargetConstant(static_cast<int32_t>(Value), DL, MVT::i32));
 }
 
 /// Return SFPU_LI for the intrinsics splat and loadi with a constant, or a
@@ -614,6 +727,13 @@ bool RISCVDAGToDAGISel::selectSFPUSrc(SDValue N, SDValue &Src) {
 /// Select the intrinsics that have no patterns: those with several results, and
 /// those where the instruction depends on an operand.
 bool RISCVDAGToDAGISel::trySelectSFPU(SDNode *Node) {
+  // Operations that access state are always selected together with this.
+  // Without optimization patterns don't do that for anything with a chain.
+  if (Node->getOpcode() == RISCVISD::SFPU_CC_STATE) {
+    SaveAndRestore Restore(OptLevel, CodeGenOptLevel::Default);
+    SelectCode(Node);
+    return true;
+  }
   if (Node->getOpcode() != ISD::INTRINSIC_WO_CHAIN &&
       Node->getOpcode() != ISD::INTRINSIC_W_CHAIN &&
       Node->getOpcode() != ISD::INTRINSIC_VOID)
@@ -650,15 +770,21 @@ bool RISCVDAGToDAGISel::trySelectSFPU(SDNode *Node) {
   default:
     return false;
   case Intrinsic::riscv_tt_sfp_swap:
+  case Intrinsic::riscv_tt_sfp_cc_swap:
     return Select(RISCV::PseudoSFPSWAP);
   case Intrinsic::riscv_tt_sfp_transp:
+  case Intrinsic::riscv_tt_sfp_cc_transp:
     return Select(RISCV::PseudoSFPTRANSP);
   case Intrinsic::riscv_tt_sfp_shft2_copy4:
     // Only modifier 1 reads L0.
     if (Ops.back()->getAsZExtVal() == 0)
       Ops[0] = GetUndef();
     return Select(RISCV::PseudoSFPSHFT2_COPY4);
+  case Intrinsic::riscv_tt_sfp_cc_shft2_copy4:
+    // Disabled lanes also keep L0.
+    return Select(RISCV::PseudoSFPSHFT2_COPY4);
   case Intrinsic::riscv_tt_sfp_shft2_copy4_ror:
+  case Intrinsic::riscv_tt_sfp_cc_shft2_copy4_ror:
     Ops.insert(Ops.begin(), GetUndef());
     return Select(RISCV::PseudoSFPSHFT2_COPY4_ROR);
   case Intrinsic::riscv_tt_sfp_lreg_get:

@@ -6,49 +6,49 @@
 ; Errors for constant operands that are not supported.
 
 ; Modifiers that set the lane flags.
-; CHECK: error: {{.*}}in function iadd_1 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function iadd_1 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @iadd_1() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.iadd(<32 x i32> undef, <32 x i32> undef, i32 0)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function iadd_i_2 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function iadd_i_2 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @iadd_i_2() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.iadd.i(<32 x i32> undef, i32 1, i32 1)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function exexp_3 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function exexp_3 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @exexp_3() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.exexp(<32 x float> undef, i32 2)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function exexp_4 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function exexp_4 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @exexp_4() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.exexp(<32 x float> undef, i32 9)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function lz_5 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function lz_5 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @lz_5() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.lz(<32 x i32> undef, i32 2)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function gt_6 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function gt_6 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @gt_6() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.gt.v32f32(<32 x float> undef, <32 x float> undef, i32 1)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)
   ret void
 }
 
-; CHECK: error: {{.*}}in function le_7 void (): this modifier of an SFPU intrinsic changes the lane flags, which is not supported
+; CHECK: error: {{.*}}in function le_7 void (): this modifier of an SFPU intrinsic changes the lane flags, which needs another intrinsic
 define void @le_7() {
   %r = call <32 x i32> @llvm.riscv.tt.sfp.le.v32i32(<32 x i32> undef, <32 x i32> undef, i32 9)
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 0, i32 0, i32 0)

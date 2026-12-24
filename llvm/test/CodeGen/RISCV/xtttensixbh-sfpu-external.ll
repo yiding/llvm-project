@@ -73,3 +73,43 @@ define void @g(i32 %x) nounwind {
   call void @__llvm_riscv_tt_sfp_writelreg_v32f32(ptr %max, i32 0)
   ret void
 }
+
+declare void @__llvm_riscv_tt_sfp_cc_load_v32i32(ptr sret(<32 x i32>), ptr, i32, i32, i32)
+declare i32 @__llvm_riscv_tt_sfp_cc_cmp_v32i32(ptr, ptr, i32)
+declare i32 @__llvm_riscv_tt_sfp_cc_logic(i32, i32, i32)
+declare void @__llvm_riscv_tt_sfp_cc_apply(i32)
+declare void @__llvm_riscv_tt_sfp_cc_pushc(i32)
+declare void @__llvm_riscv_tt_sfp_cc_popc(i32)
+declare void @__llvm_riscv_tt_sfp_cc_compc()
+declare void @__llvm_riscv_tt_sfp_cc_iadd(ptr sret(<32 x i32>), ptr, ptr, ptr, i32)
+
+; Those that depend on the lane flags.
+; CHECK-LABEL: flags:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpgt L0, L1, 0, 1
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    ret
+define void @flags() nounwind {
+  %old = alloca <32 x i32>
+  %a = alloca <32 x i32>
+  %b = alloca <32 x i32>
+  %r = alloca <32 x i32>
+  call void @__llvm_riscv_tt_sfp_cc_load_v32i32(ptr sret(<32 x i32>) %a, ptr %old, i32 4, i32 7, i32 0)
+  call void @__llvm_riscv_tt_sfp_cc_load_v32i32(ptr sret(<32 x i32>) %b, ptr %old, i32 4, i32 7, i32 2)
+  call void @__llvm_riscv_tt_sfp_cc_pushc(i32 0)
+  %c = call i32 @__llvm_riscv_tt_sfp_cc_cmp_v32i32(ptr %a, ptr %b, i32 53)
+  %n = call i32 @__llvm_riscv_tt_sfp_cc_logic(i32 %c, i32 %c, i32 2)
+  call void @__llvm_riscv_tt_sfp_cc_apply(i32 %n)
+  call void @__llvm_riscv_tt_sfp_cc_compc()
+  call void @__llvm_riscv_tt_sfp_cc_iadd(ptr sret(<32 x i32>) %r, ptr %a, ptr %a, ptr %b, i32 4)
+  call void @__llvm_riscv_tt_sfp_cc_popc(i32 0)
+  %rv = load <32 x i32>, ptr %r
+  store <32 x i32> %rv, ptr %a
+  call void @__llvm_riscv_tt_sfp_store_v32i32(ptr %a, i32 4, i32 7, i32 0)
+  ret void
+}

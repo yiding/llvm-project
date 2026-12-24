@@ -1,0 +1,1523 @@
+//===-- RISCVSFPULaneFlags.cpp - Which SFPU lanes are enabled -------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// This prepares functions that use the lane flags of the SFPU for instruction
+// selection. See "Lane flags" in IntrinsicsRISCVXTTSFPU.td.
+//
+// 1. Conditions (cc.cmp, cc.logic and cc.apply) become instructions that change
+//    the flags. This is done here because a condition is often passed through
+//    functions and variables until it is applied, and those are gone by now.
+//
+// 2. The flags are followed through the function to report errors. At its start
+//    all lanes are enabled and the stack is empty, and other functions rely on
+//    the same. So this is also required at a return, and at a call that isn't
+//    inlined, except for helper functions of the compiler and functions that
+//    don't return. The state at a place is:
+//    - Whether lanes may be disabled, now and for each element of the stack.
+//      Everything that can disable lanes is assumed to do that. Only what sets
+//      all flags enables them, or taking such flags from the stack.
+//    - How many elements the stack has. It is an error if that depends on the
+//      path, because then no later sfppopc can be right on both.
+//    Instruction words of llvm.riscv.tt.push, inline assembly and stores to the
+//    instruction buffer are decoded. If that isn't possible, assume that they
+//    don't change anything for the purpose of errors. The programmer is
+//    responsible for these. They end all knowledge about the flags for the
+//    purpose of optimization.
+//    In functions that only have operations for all lanes, nothing is checked.
+//
+// 3. Changes of the flags without an effect are removed, and the outermost
+//    condition doesn't use the stack: afterwards all lanes are enabled.
+//
+// 4. assign.lv is combined with the operation that computes the new value, or
+//    becomes a cc.mov. It must not move past changes of the flags, but
+//    instruction selection doesn't prevent that.
+//
+// 5. An instruction that overwrites one of its operands can only keep that one
+//    in disabled lanes. If another value was asked for, it is merged into the
+//    operand first.
+//
+//===----------------------------------------------------------------------===//
+
+#include "RISCVSFPU.h"
+#include "llvm/ADT/IntEqClasses.h"
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
+#include "llvm/IR/PatternMatch.h"
+#include "llvm/Support/KnownBits.h"
+#include "llvm/Transforms/Utils/Local.h"
+
+using namespace llvm;
+using namespace llvm::RISCVSFPU;
+
+#define DEBUG_TYPE "riscv-sfpu-lane-flags"
+
+STATISTIC(NumFlagOpsRemoved, "Number of lane flag instructions removed");
+STATISTIC(NumStackRemoved, "Number of sfppushc removed for outer conditions");
+STATISTIC(NumMerged, "Number of merges combined with an operation");
+
+namespace {
+/// Operands of cc.cmp. The comparison has the numbers used by its immediate.
+enum Comparison : unsigned { LT, GE, EQ, NE, GT, LE };
+enum ComparisonType : unsigned { UInt, Int, SignMagnitude, Float };
+
+/// A condition without negations, except in comparisons.
+struct Condition {
+  enum KindTy { Compare, And, Or } Kind = Compare;
+  Comparison Cmp = LT;
+  ComparisonType Type = Int;
+  Value *A = nullptr, *B = nullptr;
+  std::vector<Condition> Children;
+};
+
+/// The lane flags at a place in the function, or an element of their stack.
+struct Flags {
+  /// Lanes may be disabled.
+  bool IsMasked = false;
+  /// An unknown instruction might have changed them.
+  bool IsUnknown = false;
+  /// They are the same as the element of the stack below. If there is none, all
+  /// lanes are enabled.
+  bool IsSameAsBelow = true;
+
+  bool areAllEnabled() const { return !IsMasked && !IsUnknown; }
+  bool operator==(const Flags &O) const {
+    return IsMasked == O.IsMasked && IsUnknown == O.IsUnknown &&
+           IsSameAsBelow == O.IsSameAsBelow;
+  }
+  void merge(const Flags &O) {
+    IsMasked |= O.IsMasked;
+    IsUnknown |= O.IsUnknown;
+    IsSameAsBelow &= O.IsSameAsBelow;
+  }
+};
+
+struct State {
+  bool IsReached = false;
+  /// Paths with a different number of elements on the stack lead here.
+  bool IsInconsistent = false;
+  /// An unknown instruction might have changed the stack.
+  bool IsStackUnknown = false;
+  Flags Current;
+  SmallVector<Flags, 4> Stack;
+  /// For each element, the number of the instruction that pushed it.
+  SmallVector<unsigned, 4> PushedBy;
+
+  bool merge(const State &O, IntEqClasses &SamePush);
+};
+
+struct EffectOf {
+  LaneFlagEffect Kind;
+  /// It needs an element on the stack.
+  bool NeedsStack = false;
+};
+
+class LaneFlags {
+  Function &F;
+  const DataLayout &DL;
+  const uint32_t InstrBufAddress;
+  const bool IsOptimized;
+
+  /// The state at the start of each block.
+  DenseMap<const BasicBlock *, State> In;
+  /// Every instruction that pushes something on the stack has a number. Those
+  /// that push an element for the same sfppopc are in one class.
+  DenseMap<const Instruction *, unsigned> PushNumbers;
+  IntEqClasses SamePush;
+  /// Don't report another error.
+  const bool IsSilent;
+  bool HasError = IsSilent;
+
+  void report(const Instruction &I, const Twine &Msg);
+  void getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out) const;
+  LaneFlagEffect getEffect(const Instruction &I) const;
+  bool changesFlags(const Instruction &I) const;
+  bool changesFlagsBetween(const Instruction &From,
+                           const Instruction &To) const;
+  void advance(const Instruction &I, State &S) const;
+  void analyze();
+  template <typename Fn> void forEachInst(Fn Visit);
+
+  bool checkKinds();
+  bool getCondition(Value *V, bool IsNegated, Condition &Out,
+                    unsigned &Size) const;
+  void lowerConditions();
+  void checkState();
+
+  bool removeKnownEnabled();
+  bool removeDeadChanges();
+  bool removeEmptyPairs();
+  void simplifyFlags();
+  bool avoidStack();
+
+  bool foldMerge(IntrinsicInst &Assign);
+  void foldConstants();
+  void lowerMerges();
+  void lowerTiedOperands();
+
+public:
+  LaneFlags(Function &F, uint32_t InstrBufAddress, bool IsOptimized,
+            bool IsSilent)
+      : F(F), DL(F.getDataLayout()), InstrBufAddress(InstrBufAddress),
+        IsOptimized(IsOptimized), IsSilent(IsSilent) {}
+  bool run();
+};
+} // namespace
+
+static bool isMaskedOp(Intrinsic::ID ID) {
+  return Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp.cc.");
+}
+
+/// Whether ID is one of the operations that are only defined for all lanes.
+static bool isAllLanesOp(Intrinsic::ID ID) {
+  return lookupSFPUCCIntrinsicByAllLanes(ID);
+}
+
+static Intrinsic::ID getIntrinsicID(const Value *V) {
+  const auto *II = dyn_cast<IntrinsicInst>(V);
+  return II ? II->getIntrinsicID() : Intrinsic::not_intrinsic;
+}
+
+static uint64_t getImm(const IntrinsicInst &II, unsigned Arg) {
+  return cast<ConstantInt>(II.getArgOperand(Arg))->getZExtValue();
+}
+
+/// Whether a function might rely on the lane flags when it is called, or change
+/// them.
+static bool isOtherFunction(const CallBase &CB) {
+  if (CB.isInlineAsm() || isa<IntrinsicInst>(CB) || CB.doesNotReturn())
+    return false;
+  const Function *Callee = CB.getCalledFunction();
+  if (!Callee)
+    return true;
+  StringRef Name = Callee->getName();
+  if (is_contained({"memcpy", "memmove", "memset", "memcmp", "bcmp"}, Name))
+    return false;
+  // Arithmetic like __mulsi3 and __floatsisf.
+  if (!Name.consume_front("__") ||
+      !all_of(Name, [](char C) { return isLower(C) || isDigit(C); }))
+    return true;
+  Name = Name.rtrim("23");
+  return !(Name.ends_with("si") || Name.ends_with("di") ||
+           Name.ends_with("sf") || Name.ends_with("df"));
+}
+
+/// Return the effect of an intrinsic that is only defined under the lane flags.
+static LaneFlagEffect getMaskedEffect(const IntrinsicInst &II) {
+  auto Word = [&](TensixOpcode Opcode, unsigned ModArg) {
+    return getLaneFlagEffect(Opcode << 24 | getImm(II, ModArg));
+  };
+  switch (II.getIntrinsicID()) {
+  default:
+    return LaneFlagEffect::Read;
+  case Intrinsic::riscv_tt_sfp_cc_cmp:
+  case Intrinsic::riscv_tt_sfp_cc_logic:
+    return LaneFlagEffect::None;
+  case Intrinsic::riscv_tt_sfp_cc_apply:
+  case Intrinsic::riscv_tt_sfp_cc_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_setcc_i:
+  case Intrinsic::riscv_tt_sfp_cc_iadd_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_lz_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_exexp_setcc:
+    return LaneFlagEffect::Narrow;
+  case Intrinsic::riscv_tt_sfp_cc_gt_setcc:
+  case Intrinsic::riscv_tt_sfp_cc_le_setcc:
+    return getImm(II, 3) & 2 ? LaneFlagEffect::Other : LaneFlagEffect::Narrow;
+  case Intrinsic::riscv_tt_sfp_cc_gt_test:
+  case Intrinsic::riscv_tt_sfp_cc_le_test:
+    return getImm(II, 2) & 2 ? LaneFlagEffect::Other : LaneFlagEffect::Narrow;
+  case Intrinsic::riscv_tt_sfp_cc_compc:
+    return LaneFlagEffect::Complement;
+  case Intrinsic::riscv_tt_sfp_cc_pushc:
+    return Word(OP_SFPPUSHC, 0);
+  case Intrinsic::riscv_tt_sfp_cc_popc:
+    return Word(OP_SFPPOPC, 0);
+  case Intrinsic::riscv_tt_sfp_cc_encc:
+    return getLaneFlagEffect(OP_SFPENCC << 24 | getImm(II, 0) << 12 |
+                             getImm(II, 1));
+  }
+}
+
+/// Append the effects of all that I pushes to the coprocessor to Out.
+void LaneFlags::getEffects(const Instruction &I,
+                           SmallVectorImpl<EffectOf> &Out) const {
+  auto Add = [&](LaneFlagEffect Effect, bool IsStackOp) {
+    if (Effect != LaneFlagEffect::None)
+      Out.push_back({Effect, IsStackOp && Effect != LaneFlagEffect::Push});
+  };
+  auto AddWord = [&](uint32_t Word, uint32_t Known) {
+    const uint8_t Opcode = Word >> 24;
+    Add(getLaneFlagEffect(Word, Known),
+        Opcode == OP_SFPPUSHC || Opcode == OP_SFPPOPC);
+  };
+  auto AddValue = [&](const Value *V) {
+    KnownBits Known = computeKnownBits(V, DL);
+    AddWord(Known.One.getZExtValue(), (Known.One | Known.Zero).getZExtValue());
+  };
+
+  if (const auto *Store = dyn_cast<StoreInst>(&I)) {
+    const Value *V = Store->getValueOperand();
+    if (!Store->isVolatile() || !V->getType()->isIntegerTy(32))
+      return;
+    switch (getStoreTarget(Store->getPointerOperand(), InstrBufAddress)) {
+    case StoreTarget::Other:
+      return;
+    case StoreTarget::InstrBuf:
+      return AddValue(V);
+    case StoreTarget::Unknown:
+      // It is only known what this does if it does nothing.
+      AddValue(V);
+      if (!Out.empty() && Out.back().Kind != LaneFlagEffect::Read)
+        Out.back() = {LaneFlagEffect::Unknown};
+      return;
+    }
+  }
+
+  const auto *CB = dyn_cast<CallBase>(&I);
+  if (!CB)
+    return;
+  if (CB->isInlineAsm()) {
+    const auto *Asm = cast<InlineAsm>(CB->getCalledOperand());
+    const InlineAsm::ConstraintInfoVector Constraints = Asm->ParseConstraints();
+    auto GetOperand = [&](unsigned Index) -> std::optional<int64_t> {
+      unsigned Arg = 0;
+      for (const InlineAsm::ConstraintInfo &Info : Constraints) {
+        if (Info.Type == InlineAsm::isClobber ||
+            Info.Type == InlineAsm::isLabel)
+          break;
+        const bool HasArg = Info.Type == InlineAsm::isInput || Info.isIndirect;
+        if (Index-- == 0) {
+          const auto *C =
+              HasArg ? dyn_cast<ConstantInt>(CB->getArgOperand(Arg)) : nullptr;
+          if (!C || Info.isIndirect)
+            return std::nullopt;
+          return C->getSExtValue();
+        }
+        Arg += HasArg;
+      }
+      return std::nullopt;
+    };
+    SmallVector<uint32_t, 4> Words;
+    if (!parseInlineAsm(Asm->getAsmString(), GetOperand, Words))
+      return Add(LaneFlagEffect::Unknown, /*IsStackOp=*/false);
+    for (uint32_t Word : Words)
+      AddWord(Word, ~0u);
+    return;
+  }
+
+  const auto *II = dyn_cast<IntrinsicInst>(CB);
+  if (!II)
+    return;
+  const Intrinsic::ID ID = II->getIntrinsicID();
+  switch (ID) {
+  case Intrinsic::riscv_tt_push:
+    return AddValue(II->getArgOperand(0));
+  case Intrinsic::riscv_tt_sfp_assign_lv:
+  case Intrinsic::riscv_tt_sfp_store:
+  case Intrinsic::riscv_tt_sfp_writeconfig:
+  case Intrinsic::riscv_tt_sfp_writeconfig_i:
+    return Add(LaneFlagEffect::Read, /*IsStackOp=*/false);
+  }
+  if (isMaskedOp(ID))
+    Add(getMaskedEffect(*II), ID == Intrinsic::riscv_tt_sfp_cc_pushc ||
+                                  ID == Intrinsic::riscv_tt_sfp_cc_popc);
+  else if (isAllLanesOp(ID))
+    Add(LaneFlagEffect::Read, /*IsStackOp=*/false);
+}
+
+/// Return the effect of I if it is only one, or Unknown.
+LaneFlagEffect LaneFlags::getEffect(const Instruction &I) const {
+  SmallVector<EffectOf, 2> Effects;
+  getEffects(I, Effects);
+  if (Effects.empty())
+    return LaneFlagEffect::None;
+  return Effects.size() == 1 ? Effects[0].Kind : LaneFlagEffect::Unknown;
+}
+
+/// Whether different lanes can be enabled after I than before it.
+bool LaneFlags::changesFlags(const Instruction &I) const {
+  if (const auto *CB = dyn_cast<CallBase>(&I); CB && isOtherFunction(*CB))
+    return true;
+  SmallVector<EffectOf, 2> Effects;
+  getEffects(I, Effects);
+  return any_of(Effects, [](const EffectOf &E) {
+    return E.Kind != LaneFlagEffect::Read && E.Kind != LaneFlagEffect::Push;
+  });
+}
+
+/// The same for From and all instructions after it before To, which has to be
+/// in the same block.
+bool LaneFlags::changesFlagsBetween(const Instruction &From,
+                                    const Instruction &To) const {
+  return any_of(make_range(From.getIterator(), To.getIterator()),
+                [&](const Instruction &I) { return changesFlags(I); });
+}
+
+void LaneFlags::report(const Instruction &I, const Twine &Msg) {
+  HasError = true;
+  if (IsSilent)
+    return;
+  F.getContext().diagnose(DiagnosticInfoUnsupported(F, Msg, I.getDebugLoc()));
+}
+
+//===----------------------------------------------------------------------===//
+// The state of the flags
+//===----------------------------------------------------------------------===//
+
+/// Add what is possible on another path. Return whether anything changed.
+bool State::merge(const State &O, IntEqClasses &SamePush) {
+  if (!O.IsReached || IsInconsistent)
+    return false;
+  if (!IsReached || O.IsInconsistent) {
+    *this = O;
+    return true;
+  }
+  const State Old = *this;
+  IsStackUnknown |= O.IsStackUnknown;
+  if (Stack.size() != O.Stack.size()) {
+    if (!IsStackUnknown) {
+      IsInconsistent = true;
+      return true;
+    }
+    // Unknown instructions could be the reason, so don't expect anything.
+    const size_t Size = std::min(Stack.size(), O.Stack.size());
+    Stack.truncate(Size);
+    PushedBy.truncate(Size);
+  }
+  Current.merge(O.Current);
+  for (auto [Element, Other] : zip(Stack, O.Stack))
+    Element.merge(Other);
+  for (auto [Number, Other] : zip(PushedBy, O.PushedBy))
+    SamePush.join(Number, Other);
+  return !(Current == Old.Current) || IsStackUnknown != Old.IsStackUnknown ||
+         Stack != Old.Stack;
+}
+
+void LaneFlags::advance(const Instruction &I, State &S) const {
+  if (S.IsInconsistent)
+    return;
+  SmallVector<EffectOf, 2> Effects;
+  getEffects(I, Effects);
+  Flags &Current = S.Current;
+  for (const EffectOf &E : Effects) {
+    switch (E.Kind) {
+    case LaneFlagEffect::None:
+    case LaneFlagEffect::Read:
+      break;
+    case LaneFlagEffect::Narrow:
+      Current.IsMasked = true;
+      Current.IsSameAsBelow = false;
+      break;
+    case LaneFlagEffect::EnableAll:
+      Current = Flags();
+      Current.IsSameAsBelow = S.Stack.empty() && !S.IsStackUnknown;
+      break;
+    case LaneFlagEffect::Complement:
+      Current.IsMasked = true;
+      Current.IsSameAsBelow = false;
+      break;
+    case LaneFlagEffect::Push:
+      S.Stack.push_back(Current);
+      S.PushedBy.push_back(PushNumbers.lookup(&I));
+      Current.IsSameAsBelow = true;
+      break;
+    case LaneFlagEffect::Pop:
+      if (S.Stack.empty()) {
+        // An error, unless an unknown instruction pushed something.
+        Current.IsUnknown = true;
+        Current.IsSameAsBelow = false;
+        break;
+      }
+      Current = S.Stack.pop_back_val();
+      S.PushedBy.pop_back();
+      break;
+    case LaneFlagEffect::Other:
+      // This can change the current flags or the top of the stack.
+      Current.IsMasked = true;
+      Current.IsSameAsBelow = false;
+      if (!S.Stack.empty()) {
+        S.Stack.back().IsMasked = true;
+        S.Stack.back().IsSameAsBelow = false;
+      }
+      break;
+    case LaneFlagEffect::Unknown:
+    case LaneFlagEffect::Record:
+      Current.IsUnknown = true;
+      Current.IsSameAsBelow = false;
+      S.IsStackUnknown = true;
+      for (Flags &Element : S.Stack) {
+        Element.IsUnknown = true;
+        Element.IsSameAsBelow = false;
+      }
+      break;
+    }
+  }
+}
+
+/// Compute the state at the start of each block that can be reached.
+void LaneFlags::analyze() {
+  In.clear();
+  PushNumbers.clear();
+  for (const Instruction &I : instructions(F))
+    if (getEffect(I) == LaneFlagEffect::Push ||
+        (isa<CallBase>(I) && cast<CallBase>(I).isInlineAsm()))
+      PushNumbers.try_emplace(&I, PushNumbers.size());
+  SamePush.clear();
+  SamePush.grow(PushNumbers.size());
+
+  In[&F.getEntryBlock()].IsReached = true;
+  ReversePostOrderTraversal<Function *> RPOT(&F);
+  bool Changed;
+  do {
+    Changed = false;
+    for (const BasicBlock *BB : RPOT) {
+      State S = In.lookup(BB);
+      if (!S.IsReached)
+        continue;
+      for (const Instruction &I : *BB)
+        advance(I, S);
+      for (const BasicBlock *Succ : successors(BB))
+        Changed |= In[Succ].merge(S, SamePush);
+    }
+  } while (Changed);
+}
+
+/// Call Visit for each instruction that can be reached with the state before
+/// it. Visit can remove the instruction or insert others before it.
+template <typename Fn> void LaneFlags::forEachInst(Fn Visit) {
+  for (BasicBlock &BB : F) {
+    State S = In.lookup(&BB);
+    if (!S.IsReached)
+      continue;
+    for (Instruction &I : make_early_inc_range(BB)) {
+      const State Before = S;
+      advance(I, S);
+      Visit(I, Before);
+    }
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Conditions
+//===----------------------------------------------------------------------===//
+
+static Value *stripBitCasts(Value *V) {
+  while (auto *Cast = dyn_cast<BitCastInst>(V))
+    V = Cast->getOperand(0);
+  return V;
+}
+
+/// Convert V to the other type of SFPU values if necessary.
+static Value *castTo(IRBuilder<> &B, Value *V, Type *Ty) {
+  if (V->getType() == Ty)
+    return V;
+  if (isa<UndefValue>(V))
+    return PoisonValue::get(Ty);
+  Value *Stripped = stripBitCasts(V);
+  return Stripped->getType() == Ty ? Stripped : B.CreateBitCast(V, Ty);
+}
+
+/// If V is the same constant in all lanes where it is defined, return it.
+static std::optional<uint32_t> getSplatConstant(Value *V) {
+  const auto *II = dyn_cast<IntrinsicInst>(stripBitCasts(V));
+  if (!II)
+    return std::nullopt;
+  auto GetInt = [&](unsigned Arg) -> std::optional<uint32_t> {
+    if (const auto *C = dyn_cast<ConstantInt>(II->getArgOperand(Arg)))
+      return C->getZExtValue();
+    return std::nullopt;
+  };
+  switch (II->getIntrinsicID()) {
+  default:
+    return std::nullopt;
+  case Intrinsic::riscv_tt_sfp_cc_splat:
+    if (!isa<UndefValue>(II->getArgOperand(0)))
+      return std::nullopt;
+    return GetInt(1);
+  case Intrinsic::riscv_tt_sfp_cc_loadi: {
+    std::optional<uint32_t> Imm = GetInt(2);
+    uint32_t Result;
+    if (!isa<UndefValue>(II->getArgOperand(0)) || !Imm || !isUInt<16>(*Imm) ||
+        !getLoadImmValue(getImm(*II, 1), *Imm, Result))
+      return std::nullopt;
+    return Result;
+  }
+  case Intrinsic::riscv_tt_sfp_cc_loadi_half: {
+    std::optional<uint32_t> Old = getSplatConstant(II->getArgOperand(0));
+    std::optional<uint32_t> Imm = GetInt(2);
+    if (!Old || !Imm || !isUInt<16>(*Imm))
+      return std::nullopt;
+    switch (getImm(*II, 1)) {
+    case 8:
+      return (*Old & 0xffff) | *Imm << 16;
+    case 10:
+      return (*Old & 0xffff0000) | *Imm;
+    }
+    return std::nullopt;
+  }
+  case Intrinsic::riscv_tt_sfp_readlreg:
+    for (uint32_t Value : {0x3f56594bu, 0u, 0x3f800000u, 0xbf800000u})
+      if (getConstantReg(Value).id() == RISCV::LReg0 + getImm(*II, 0))
+        return Value;
+    return std::nullopt;
+  }
+}
+
+/// Take V, the result of cc.cmp or cc.logic, apart. Return false if it is
+/// something else.
+bool LaneFlags::getCondition(Value *V, bool IsNegated, Condition &Out,
+                             unsigned &Size) const {
+  auto *II = dyn_cast<IntrinsicInst>(V);
+  // This also limits the time if many operands are used twice.
+  if (!II || ++Size > 256)
+    return false;
+  if (II->getIntrinsicID() == Intrinsic::riscv_tt_sfp_cc_cmp) {
+    const unsigned Mod = getImm(*II, 2);
+    if ((Mod & 0xf) > LE)
+      return false;
+    static const Comparison Negated[] = {GE, LT, NE, EQ, LE, GT};
+    Out.Kind = Condition::Compare;
+    Out.Cmp = static_cast<Comparison>(Mod & 0xf);
+    if (IsNegated)
+      Out.Cmp = Negated[Out.Cmp];
+    Out.Type = static_cast<ComparisonType>(Mod >> 4);
+    Out.A = II->getArgOperand(0);
+    Out.B = II->getArgOperand(1);
+    return true;
+  }
+  if (II->getIntrinsicID() != Intrinsic::riscv_tt_sfp_cc_logic)
+    return false;
+  const unsigned Operation = getImm(*II, 2);
+  if (Operation >= 2)
+    return getCondition(II->getArgOperand(0), IsNegated != (Operation == 2),
+                        Out, Size);
+
+  Out.Kind = (Operation == 0) != IsNegated ? Condition::And : Condition::Or;
+  for (Value *Arg : {II->getArgOperand(0), II->getArgOperand(1)}) {
+    Condition Child;
+    if (!getCondition(Arg, IsNegated, Child, Size))
+      return false;
+    if (Child.Kind == Out.Kind)
+      append_range(Out.Children, Child.Children);
+    else
+      Out.Children.push_back(std::move(Child));
+  }
+  return true;
+}
+
+static Condition negate(const Condition &C) {
+  static const Comparison Negated[] = {GE, LT, NE, EQ, LE, GT};
+  Condition Result = C;
+  if (C.Kind == Condition::Compare) {
+    Result.Cmp = Negated[C.Cmp];
+    return Result;
+  }
+  Result.Kind = C.Kind == Condition::And ? Condition::Or : Condition::And;
+  for (Condition &Child : Result.Children)
+    Child = negate(Child);
+  return Result;
+}
+
+namespace {
+/// Makes the instructions that disable the lanes where a condition is false.
+class ConditionEmitter {
+  IRBuilder<> B;
+  Instruction &At;
+  /// The last instruction before this condition that changes the flags in the
+  /// same block, if any.
+  Instruction *LastChange;
+
+  bool canSink(Value *V, SmallVectorImpl<Instruction *> &ToMove,
+               SmallPtrSetImpl<Value *> &Ended) const;
+  void sinkOperand(Value *V);
+  void call(Intrinsic::ID ID, ArrayRef<unsigned> Imms) {
+    SmallVector<Value *, 2> Args;
+    for (unsigned Imm : Imms)
+      Args.push_back(B.getInt32(Imm));
+    B.CreateIntrinsic(ID, Args);
+  }
+  void setcc(Value *V, unsigned Mod) {
+    B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_setcc, V->getType(),
+                      {V, B.getInt32(Mod)});
+  }
+  void test(Intrinsic::ID ID, Value *D, Value *C) {
+    B.CreateIntrinsic(ID, D->getType(), {D, C, B.getInt32(1)});
+  }
+  /// Disable lanes unless C - D is negative, or not negative.
+  void subtract(Value *C, Value *D, bool IsNegative) {
+    B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_iadd_setcc,
+                      {PoisonValue::get(C->getType()), C, D,
+                       B.getInt32(IsNegative ? 2 : 10)});
+  }
+  void compare(const Condition &C);
+  bool compareConstant(Comparison Cmp, ComparisonType Type, Value *V,
+                       uint32_t K);
+
+public:
+  ConditionEmitter(Instruction &At, Instruction *LastChange)
+      : B(&At), At(At), LastChange(LastChange) {}
+  void apply(const Condition &C, bool &IsSameAsBelow);
+};
+} // namespace
+
+/// Find the instructions that compute V, an operand of a comparison, if they
+/// can be moved down to it: they are only used there, so it doesn't matter that
+/// some lanes are disabled by then. Add the values that aren't needed anymore
+/// after these instructions to Ended.
+bool ConditionEmitter::canSink(Value *V, SmallVectorImpl<Instruction *> &ToMove,
+                               SmallPtrSetImpl<Value *> &Ended) const {
+  auto *I = dyn_cast<Instruction>(V);
+  if (!I || I->getParent() != At.getParent())
+    return false;
+  // At this point the condition itself is still there.
+  const bool IsEnd = I->hasOneUse();
+  const bool IsCast = isa<BitCastInst>(I);
+  const auto *Info = getSFPUCCIntrinsicInfo(getIntrinsicID(I));
+  if (!IsEnd || ToMove.size() == 8 ||
+      !(IsCast || (Info && Info->HasOld && !Info->IsState &&
+                   isa<UndefValue>(I->getOperand(0)) &&
+                   (!LastChange || LastChange->comesBefore(I))))) {
+    if (IsEnd)
+      Ended.insert(I);
+    return false;
+  }
+  ToMove.push_back(I);
+  // This reads lanes that are disabled at the comparison.
+  const bool ReadsOthers =
+      getIntrinsicID(I) == Intrinsic::riscv_tt_sfp_cc_shft2_lanes;
+  const unsigned NumOperands = IsCast ? 1 : cast<CallBase>(I)->arg_size();
+  for (unsigned Arg = IsCast ? 0 : 1; Arg != NumOperands; ++Arg) {
+    Value *Operand = I->getOperand(Arg);
+    if (!Operand->getType()->isVectorTy())
+      continue;
+    if (!ReadsOthers)
+      canSink(Operand, ToMove, Ended);
+    else if (Operand->hasOneUse())
+      Ended.insert(Operand);
+  }
+  return true;
+}
+
+/// Compute V just before it is compared, if that doesn't need more registers.
+/// The operands of a condition are often computed long before that, because
+/// they all come before the first comparison.
+void ConditionEmitter::sinkOperand(Value *V) {
+  SmallVector<Instruction *, 8> ToMove;
+  SmallPtrSet<Value *, 8> Ended;
+  if (!canSink(V, ToMove, Ended) || Ended.size() > 1)
+    return;
+  Instruction *Before = &*B.GetInsertPoint();
+  for (Instruction *I : ToMove) {
+    I->moveBefore(Before->getIterator());
+    Before = I;
+  }
+}
+
+/// Compare V with the constant K, if there are instructions for that. V is an
+/// integer vector.
+bool ConditionEmitter::compareConstant(Comparison Cmp, ComparisonType Type,
+                                       Value *V, uint32_t K) {
+  enum : unsigned {
+    IfNegative = 0,
+    IfNotZero = 2,
+    IfNotNegative = 4,
+    IfZero = 6
+  };
+  const bool IsInteger = Type == UInt || Type == Int;
+  // V - K has the opposite sign of K - (V + 1), without exceptions.
+  if (IsInteger && (Cmp == GT || Cmp == LE)) {
+    Cmp = Cmp == GT ? GE : LT;
+    ++K;
+  }
+  if (K == 0) {
+    // The order of floats has -0 before 0, so this is about the sign bit too.
+    switch (Cmp) {
+    case LT:
+      setcc(V, IfNegative);
+      return true;
+    case GE:
+      setcc(V, IfNotNegative);
+      return true;
+    case EQ:
+      setcc(V, IfZero);
+      return true;
+    case NE:
+      setcc(V, IfNotZero);
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  const int64_t Imm = static_cast<int32_t>(0 - K);
+  if (!IsInteger || !isInt<12>(Imm))
+    return false;
+  Value *Poison = PoisonValue::get(V->getType()), *ImmV = B.getInt32(Imm);
+  if (Cmp == LT || Cmp == GE) {
+    B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_iadd_i_setcc,
+                      {Poison, V, ImmV, B.getInt32(Cmp == LT ? 1 : 9)});
+    return true;
+  }
+  setcc(B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_iadd_i,
+                          {Poison, V, ImmV, B.getInt32(5)}),
+        Cmp == EQ ? IfZero : IfNotZero);
+  return true;
+}
+
+void ConditionEmitter::compare(const Condition &C) {
+  Type *IntTy = FixedVectorType::get(B.getInt32Ty(), 32);
+  Comparison Cmp = C.Cmp;
+  Value *X = C.A, *Y = C.B;
+  sinkOperand(X);
+  if (Y != X)
+    sinkOperand(Y);
+  if (getSplatConstant(X) && !getSplatConstant(Y)) {
+    static const Comparison Swapped[] = {GT, LE, EQ, NE, LT, GE};
+    Cmp = Swapped[Cmp];
+    std::swap(X, Y);
+  }
+  if (std::optional<uint32_t> K = getSplatConstant(Y))
+    if (compareConstant(Cmp, C.Type, castTo(B, X, IntTy), *K))
+      return;
+
+  if (Cmp == EQ) {
+    test(Intrinsic::riscv_tt_sfp_cc_le_test, X, Y);
+    test(Intrinsic::riscv_tt_sfp_cc_le_test, Y, X);
+    return;
+  }
+  const bool IsInteger = C.Type == UInt || C.Type == Int;
+  if (IsInteger || Cmp == NE) {
+    X = castTo(B, X, IntTy);
+    Y = castTo(B, Y, IntTy);
+  }
+  if (Cmp == NE) {
+    // The difference has a bit set if the operands are not the same.
+    setcc(B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_iadd,
+                            {PoisonValue::get(IntTy), X, Y, B.getInt32(6)}),
+          2);
+    return;
+  }
+  // x > y is y < x, and x <= y is y >= x.
+  if (Cmp == GT || Cmp == LE) {
+    Cmp = Cmp == GT ? LT : GE;
+    std::swap(X, Y);
+  }
+  if (IsInteger)
+    subtract(X, Y, /*IsNegative=*/Cmp == LT);
+  else if (Cmp == LT)
+    test(Intrinsic::riscv_tt_sfp_cc_gt_test, Y, X);
+  else
+    test(Intrinsic::riscv_tt_sfp_cc_le_test, Y, X);
+}
+
+/// Instructions can only disable more lanes, which is what a conjunction needs.
+/// For a disjunction, disable those where one of its operands is true, and then
+/// enable the opposite with sfpcompc. That depends on the top of the stack to
+/// know which lanes were enabled before.
+void ConditionEmitter::apply(const Condition &C, bool &IsSameAsBelow) {
+  switch (C.Kind) {
+  case Condition::Compare:
+    compare(C);
+    IsSameAsBelow = false;
+    return;
+  case Condition::And: {
+    // Only the first operand can use what is on the stack already, so choose a
+    // disjunction.
+    const Condition *First = nullptr;
+    for (const Condition &Child : C.Children)
+      if (!First ||
+          (First->Kind != Condition::Or && Child.Kind == Condition::Or))
+        First = &Child;
+    apply(*First, IsSameAsBelow);
+    for (const Condition &Child : C.Children)
+      if (&Child != First)
+        apply(Child, IsSameAsBelow);
+    return;
+  }
+  case Condition::Or: {
+    const bool UseStack = !IsSameAsBelow;
+    if (UseStack)
+      call(Intrinsic::riscv_tt_sfp_cc_pushc, {0});
+    IsSameAsBelow = true;
+    apply(negate(C), IsSameAsBelow);
+    if (UseStack) {
+      // Top = top and not current, then take that from the stack.
+      call(Intrinsic::riscv_tt_sfp_cc_pushc, {5});
+      call(Intrinsic::riscv_tt_sfp_cc_popc, {0});
+    } else {
+      call(Intrinsic::riscv_tt_sfp_cc_compc, {});
+    }
+    IsSameAsBelow = false;
+    return;
+  }
+  }
+}
+
+/// Replace cc.apply and the conditions.
+void LaneFlags::lowerConditions() {
+  SmallVector<Instruction *> Conditions;
+  bool HasApply = false;
+  for (Instruction &I : instructions(F)) {
+    const Intrinsic::ID ID = getIntrinsicID(&I);
+    if (ID == Intrinsic::riscv_tt_sfp_cc_cmp ||
+        ID == Intrinsic::riscv_tt_sfp_cc_logic)
+      Conditions.push_back(&I);
+    HasApply |= ID == Intrinsic::riscv_tt_sfp_cc_apply;
+  }
+
+  if (HasApply) {
+    analyze();
+    SmallVector<std::pair<Instruction *, bool>> Applied;
+    DenseSet<Instruction *> Reached;
+    forEachInst([&](Instruction &I, const State &S) {
+      if (getIntrinsicID(&I) != Intrinsic::riscv_tt_sfp_cc_apply)
+        return;
+      Applied.push_back({&I, !S.IsInconsistent && S.Current.IsSameAsBelow});
+      Reached.insert(&I);
+    });
+    for (Instruction &I : instructions(F))
+      if (getIntrinsicID(&I) == Intrinsic::riscv_tt_sfp_cc_apply &&
+          !Reached.contains(&I))
+        Applied.push_back({&I, false});
+
+    for (auto [I, IsSameAsBelow] : Applied) {
+      Condition C;
+      unsigned Size = 0;
+      if (getCondition(I->getOperand(0), /*IsNegated=*/false, C, Size)) {
+        Instruction *LastChange = I->getPrevNode();
+        while (LastChange && !changesFlags(*LastChange))
+          LastChange = LastChange->getPrevNode();
+        ConditionEmitter(*I, LastChange).apply(C, IsSameAsBelow);
+      } else if (IsOptimized)
+        report(*I, "this SFPU condition can't be used, because it isn't known "
+                   "which comparisons it consists of. It has to be written in "
+                   "one place, and not depend on a branch");
+      else
+        report(*I, "SFPU conditions can't be used without optimization");
+      I->eraseFromParent();
+    }
+  }
+
+  // What still uses these is also part of an error, or dead.
+  for (Instruction *I : Conditions) {
+    I->replaceAllUsesWith(PoisonValue::get(I->getType()));
+    I->eraseFromParent();
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Errors
+//===----------------------------------------------------------------------===//
+
+/// Report an error if operations for all lanes are used together with those
+/// that depend on the flags. Return whether there are any of the latter.
+bool LaneFlags::checkKinds() {
+  const Instruction *Masked = nullptr, *AllLanes = nullptr;
+  for (const Instruction &I : instructions(F)) {
+    const Intrinsic::ID ID = getIntrinsicID(&I);
+    if (!ID)
+      continue;
+    if (!Masked && isMaskedOp(ID))
+      Masked = &I;
+    if (!AllLanes && isAllLanesOp(ID))
+      AllLanes = &I;
+  }
+  if (Masked && AllLanes) {
+    std::string Where;
+    if (const DebugLoc &Loc = Masked->getDebugLoc())
+      Where = (" at " + Loc->getFilename() + ":" + Twine(Loc.getLine()) + ":" +
+               Twine(Loc.getCol()))
+                  .str();
+    report(*AllLanes,
+           "an SFPU operation for all lanes (" +
+               Intrinsic::getBaseName(getIntrinsicID(AllLanes)) +
+               ") can't be in the same function as one that depends on the "
+               "lane flags (" +
+               Intrinsic::getBaseName(getIntrinsicID(Masked)) + Where + ")");
+  }
+  return Masked;
+}
+
+/// Check the rules for the start and the end of functions.
+void LaneFlags::checkState() {
+  // One mistake often leads to others, so only report the first in each block.
+  const BasicBlock *Reported = nullptr;
+  bool HasStackError = false;
+  forEachInst([&](Instruction &I, const State &S) {
+    if (Reported == I.getParent() || HasStackError)
+      return;
+    auto Report = [&](const Twine &Msg) {
+      Reported = I.getParent();
+      report(I, Msg);
+    };
+
+    const auto *CB = dyn_cast<CallBase>(&I);
+    const bool IsCall = CB && isOtherFunction(*CB);
+    const bool IsReturn = isa<ReturnInst>(I);
+    SmallVector<EffectOf, 2> Effects;
+    getEffects(I, Effects);
+    if (S.IsInconsistent) {
+      if (IsCall || IsReturn || any_of(Effects, [](const EffectOf &E) {
+            return E.Kind != LaneFlagEffect::Read;
+          })) {
+        HasStackError = true;
+        Report("the number of lane flags on the stack (sfppushc without "
+               "sfppopc) depends on the path to this place");
+      }
+      return;
+    }
+
+    if (IsCall || IsReturn) {
+      const StringRef Where =
+          IsCall ? "here, where a function is called that isn't inlined"
+                 : "at the end of the function";
+      if (!S.Stack.empty())
+        Report("there are lane flags on the stack (sfppushc without sfppopc) " +
+               Where);
+      else if (S.Current.IsMasked)
+        Report("SFPU lanes may be disabled " + Where);
+      return;
+    }
+
+    // Only look at the first one. Inline assembly can have more, but these are
+    // not checked as long as the stack isn't wrong at the end.
+    if (Effects.size() != 1 || S.IsStackUnknown)
+      return;
+    if (Effects[0].NeedsStack && S.Stack.empty()) {
+      HasStackError = true;
+      Report("there are no lane flags on the stack for this (sfppopc without "
+             "sfppushc)");
+    } else if (Effects[0].Kind == LaneFlagEffect::Push && S.Stack.size() == 8) {
+      HasStackError = true;
+      Report("too many SFPU conditions are nested here, as the stack for lane "
+             "flags has 8 elements");
+    }
+  });
+}
+
+//===----------------------------------------------------------------------===//
+// Simplification
+//===----------------------------------------------------------------------===//
+
+/// Remove sfpencc if all lanes are enabled already.
+bool LaneFlags::removeKnownEnabled() {
+  bool Changed = false;
+  forEachInst([&](Instruction &I, const State &S) {
+    if (getIntrinsicID(&I) != Intrinsic::riscv_tt_sfp_cc_encc ||
+        getEffect(I) != LaneFlagEffect::EnableAll || S.IsInconsistent ||
+        !S.Current.areAllEnabled())
+      return;
+    I.eraseFromParent();
+    ++NumFlagOpsRemoved;
+    Changed = true;
+  });
+  return Changed;
+}
+
+/// Remove changes of the flags if nothing depends on them until they are set
+/// again.
+bool LaneFlags::removeDeadChanges() {
+  // Whether the flags matter before I, given whether they do after it.
+  auto GetLiveBefore = [&](const Instruction &I, bool Live) {
+    if (isa<ReturnInst>(I))
+      return true;
+    if (const auto *CB = dyn_cast<CallBase>(&I); CB && isOtherFunction(*CB))
+      return true;
+    SmallVector<EffectOf, 2> Effects;
+    getEffects(I, Effects);
+    for (const EffectOf &E : reverse(Effects)) {
+      switch (E.Kind) {
+      case LaneFlagEffect::EnableAll:
+      case LaneFlagEffect::Pop:
+        Live = false;
+        break;
+      case LaneFlagEffect::Narrow:
+        Live |= !I.use_empty();
+        break;
+      case LaneFlagEffect::None:
+        break;
+      default:
+        Live = true;
+        break;
+      }
+    }
+    return Live;
+  };
+
+  DenseMap<const BasicBlock *, bool> LiveIn;
+  auto GetLiveOut = [&](const BasicBlock &BB) {
+    return any_of(successors(&BB),
+                  [&](const BasicBlock *Succ) { return LiveIn.lookup(Succ); });
+  };
+  bool Changed;
+  do {
+    Changed = false;
+    for (const BasicBlock *BB : post_order(&F)) {
+      bool Live = GetLiveOut(*BB);
+      for (const Instruction &I : reverse(*BB))
+        Live = GetLiveBefore(I, Live);
+      Changed |= std::exchange(LiveIn[BB], Live) != Live;
+    }
+  } while (Changed);
+
+  for (BasicBlock &BB : F) {
+    bool Live = GetLiveOut(BB);
+    for (Instruction &I : make_early_inc_range(reverse(BB))) {
+      if (!Live && I.use_empty() && isMaskedOp(getIntrinsicID(&I))) {
+        const LaneFlagEffect Effect = getEffect(I);
+        if (Effect == LaneFlagEffect::Narrow ||
+            Effect == LaneFlagEffect::Complement ||
+            Effect == LaneFlagEffect::EnableAll) {
+          I.eraseFromParent();
+          ++NumFlagOpsRemoved;
+          Changed = true;
+          continue;
+        }
+      }
+      Live = GetLiveBefore(I, Live);
+    }
+  }
+  return Changed;
+}
+
+/// Remove sfppushc and sfppopc if there is no change of the flags in between.
+bool LaneFlags::removeEmptyPairs() {
+  bool Changed = false;
+  for (BasicBlock &BB : F) {
+    Instruction *Push = nullptr;
+    for (Instruction &I : make_early_inc_range(BB)) {
+      const Intrinsic::ID ID = getIntrinsicID(&I);
+      const LaneFlagEffect Effect = getEffect(I);
+      if (ID == Intrinsic::riscv_tt_sfp_cc_pushc &&
+          Effect == LaneFlagEffect::Push) {
+        Push = &I;
+      } else if (Push && ID == Intrinsic::riscv_tt_sfp_cc_popc &&
+                 Effect == LaneFlagEffect::Pop) {
+        Push->eraseFromParent();
+        I.eraseFromParent();
+        Push = nullptr;
+        NumFlagOpsRemoved += 2;
+        Changed = true;
+      } else if (Effect == LaneFlagEffect::Push || changesFlags(I)) {
+        Push = nullptr;
+      }
+    }
+  }
+  return Changed;
+}
+
+void LaneFlags::simplifyFlags() {
+  bool Changed;
+  do {
+    analyze();
+    Changed = removeKnownEnabled();
+    Changed |= removeDeadChanges();
+    Changed |= removeEmptyPairs();
+  } while (Changed);
+}
+
+/// If all lanes are enabled when the first flags are put on an empty stack,
+/// they don't have to be saved: replace the sfppopc by an sfpencc. In between,
+/// sfpcompc uses the top of the stack, but all lanes are also enabled there if
+/// the stack is empty.
+bool LaneFlags::avoidStack() {
+  analyze();
+  SamePush.compress();
+  BitVector IsUsed(SamePush.getNumClasses());
+  SmallVector<std::pair<Instruction *, unsigned>> Pushes, Pops;
+  bool IsKnown = true;
+  forEachInst([&](Instruction &I, const State &S) {
+    IsKnown &= !S.IsInconsistent;
+    const Intrinsic::ID ID = getIntrinsicID(&I);
+    const LaneFlagEffect Effect = getEffect(I);
+    if (Effect == LaneFlagEffect::None || Effect == LaneFlagEffect::Read ||
+        !IsKnown)
+      return;
+    if (S.Stack.empty()) {
+      if (!PushNumbers.contains(&I))
+        return;
+      const unsigned Class = SamePush[PushNumbers.lookup(&I)];
+      Pushes.push_back({&I, Class});
+      if (ID != Intrinsic::riscv_tt_sfp_cc_pushc || S.IsStackUnknown ||
+          !S.Current.areAllEnabled())
+        IsUsed.set(Class);
+      return;
+    }
+
+    const unsigned Class = SamePush[S.PushedBy.front()];
+    switch (Effect) {
+    case LaneFlagEffect::Unknown:
+    case LaneFlagEffect::Record:
+      IsUsed.set(Class);
+      break;
+    case LaneFlagEffect::Other:
+      if (S.Stack.size() == 1)
+        IsUsed.set(Class);
+      break;
+    case LaneFlagEffect::Pop:
+      if (S.Stack.size() != 1)
+        break;
+      Pops.push_back({&I, Class});
+      if (ID != Intrinsic::riscv_tt_sfp_cc_popc)
+        IsUsed.set(Class);
+      break;
+    default:
+      break;
+    }
+  });
+  if (!IsKnown)
+    return false;
+
+  bool Changed = false;
+  for (auto [I, Class] : Pops) {
+    if (IsUsed[Class])
+      continue;
+    IRBuilder<> B(I);
+    B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_encc,
+                      {B.getInt32(3), B.getInt32(10)});
+    I->eraseFromParent();
+    Changed = true;
+  }
+  for (auto [I, Class] : Pushes) {
+    if (IsUsed[Class])
+      continue;
+    I->eraseFromParent();
+    ++NumStackRemoved;
+    Changed = true;
+  }
+  return Changed;
+}
+
+//===----------------------------------------------------------------------===//
+// Values of disabled lanes
+//===----------------------------------------------------------------------===//
+
+/// Return the operand that the result Index of an operation keeps in disabled
+/// lanes, if there is always one.
+static Value *getKeptOperand(const IntrinsicInst &II, unsigned Index) {
+  switch (II.getIntrinsicID()) {
+  case Intrinsic::riscv_tt_sfp_cc_load_half:
+  case Intrinsic::riscv_tt_sfp_cc_loadi_half:
+  case Intrinsic::riscv_tt_sfp_cc_swap:
+  case Intrinsic::riscv_tt_sfp_cc_transp:
+  case Intrinsic::riscv_tt_sfp_cc_shft2_copy4:
+    return II.getArgOperand(Index);
+  case Intrinsic::riscv_tt_sfp_cc_shft2_copy4_ror:
+    return Index ? II.getArgOperand(Index - 1) : nullptr;
+  }
+  return nullptr;
+}
+
+/// Whether To can be moved up to From, which is in the same block and accesses
+/// no memory that it depends on.
+static bool canMoveDown(const Instruction &From, const Instruction &To) {
+  return all_of(make_range(std::next(From.getIterator()), To.getIterator()),
+                [&](const Instruction &I) {
+                  return !I.mayWriteToMemory() &&
+                         (!From.mayWriteToMemory() || !I.mayReadFromMemory());
+                });
+}
+
+/// Combine an assign.lv with the operation that computes its new value.
+bool LaneFlags::foldMerge(IntrinsicInst &Assign) {
+  Value *Old = Assign.getArgOperand(0), *Merged = Assign.getArgOperand(1);
+  Value *New = stripBitCasts(Merged);
+
+  // One result of several.
+  unsigned Index = 0;
+  Value *Source = New;
+  if (auto *Extract = dyn_cast<ExtractValueInst>(New)) {
+    if (Extract->getNumIndices() != 1)
+      return false;
+    Index = Extract->getIndices()[0];
+    Source = Extract->getAggregateOperand();
+  }
+  auto *Op = dyn_cast<IntrinsicInst>(Source);
+  if (!Op || Op->getParent() != Assign.getParent())
+    return false;
+
+  // The operation could do the merge already.
+  if (Value *Kept = getKeptOperand(*Op, Index)) {
+    if (stripBitCasts(Kept) != stripBitCasts(Old) ||
+        changesFlagsBetween(*Op, Assign))
+      return false;
+    Assign.replaceAllUsesWith(Merged);
+    Assign.eraseFromParent();
+    return true;
+  }
+
+  const SFPUCCIntrinsicInfo *Info =
+      getSFPUCCIntrinsicInfo(Op->getIntrinsicID());
+  const bool IsAllLanes = !Info;
+  if (IsAllLanes)
+    Info = lookupSFPUCCIntrinsicByAllLanes(Op->getIntrinsicID());
+  if (!Info || !Info->HasOld || Source != New)
+    return false;
+  // The result must have no other use, not even as another type.
+  for (Value *V = Merged;; V = cast<BitCastInst>(V)->getOperand(0)) {
+    if (!V->hasOneUse())
+      return false;
+    if (V == New)
+      break;
+  }
+  // The operation for all lanes doesn't depend on the flags, so it can be moved
+  // past their changes.
+  if ((!IsAllLanes || Info->IsState) && changesFlagsBetween(*Op, Assign))
+    return false;
+
+  // Leave it where it is if the old value exists there already. This never
+  // needs more registers.
+  Instruction *At = Op;
+  if (auto *OldInst = dyn_cast<Instruction>(Old);
+      IsAllLanes || (OldInst && OldInst->getParent() == Op->getParent() &&
+                     Op->comesBefore(OldInst))) {
+    // Otherwise its inputs have to be kept until the merge. This rarely saves
+    // an instruction if that is far away, but needs more registers.
+    const unsigned MaxDistance = 2;
+    unsigned Distance = 0;
+    for (const Instruction &I :
+         make_range(Op->getIterator(), Assign.getIterator()))
+      Distance += !isa<DbgInfoIntrinsic, PseudoProbeInst>(I);
+    if (Distance > MaxDistance || !canMoveDown(*Op, Assign))
+      return false;
+    At = &Assign;
+  }
+
+  IRBuilder<> B(At);
+  B.SetCurrentDebugLocation(Op->getDebugLoc());
+  SmallVector<Value *, 8> Args(Op->args());
+  if (!IsAllLanes)
+    Args.erase(Args.begin());
+  Args.insert(Args.begin(), castTo(B, Old, Op->getType()));
+  Value *Result = B.CreateIntrinsic(Op->getType(), Info->CC, Args);
+  B.SetInsertPoint(&Assign);
+  Assign.replaceAllUsesWith(castTo(B, Result, Assign.getType()));
+  Assign.eraseFromParent();
+  RecursivelyDeleteTriviallyDeadInstructions(Merged);
+  // Not deleted if it accesses state.
+  if (Op->getParent() && Info->IsState)
+    Op->eraseFromParent();
+  ++NumMerged;
+  return true;
+}
+
+/// Replace every assign.lv.
+void LaneFlags::lowerMerges() {
+  if (IsOptimized && !In.empty())
+    forEachInst([&](Instruction &I, const State &S) {
+      if (S.IsInconsistent || !S.Current.areAllEnabled())
+        return;
+      // The old value isn't needed. Unlike with disabled lanes, that is also
+      // true if the flags were changed since the new one was computed.
+      auto *II = dyn_cast<IntrinsicInst>(&I);
+      if (!II)
+        return;
+      if (II->getIntrinsicID() == Intrinsic::riscv_tt_sfp_assign_lv) {
+        II->replaceAllUsesWith(II->getArgOperand(1));
+        II->eraseFromParent();
+        return;
+      }
+      const auto *Info = getSFPUCCIntrinsicInfo(II->getIntrinsicID());
+      if (Info && Info->HasOld)
+        II->setArgOperand(0, PoisonValue::get(II->getArgOperand(0)->getType()));
+    });
+
+  for (BasicBlock &BB : F)
+    for (Instruction &I : make_early_inc_range(BB)) {
+      if (getIntrinsicID(&I) != Intrinsic::riscv_tt_sfp_assign_lv)
+        continue;
+      auto &Assign = cast<IntrinsicInst>(I);
+      if (IsOptimized && foldMerge(Assign))
+        continue;
+      IRBuilder<> B(&I);
+      Value *Move = B.CreateIntrinsic(
+          Intrinsic::riscv_tt_sfp_cc_mov, I.getType(),
+          {Assign.getArgOperand(0), Assign.getArgOperand(1), B.getInt32(0)});
+      I.replaceAllUsesWith(Move);
+      I.eraseFromParent();
+    }
+}
+
+/// Make a constant that is loaded in two halves one operation, which is easier
+/// to load again.
+void LaneFlags::foldConstants() {
+  for (BasicBlock &BB : F)
+    for (Instruction &I : make_early_inc_range(BB)) {
+      if (getIntrinsicID(&I) != Intrinsic::riscv_tt_sfp_cc_loadi_half)
+        continue;
+      Value *Operand = I.getOperand(0);
+      auto *Low = dyn_cast<Instruction>(stripBitCasts(Operand));
+      std::optional<uint32_t> Value = getSplatConstant(&I);
+      if (!Value || !Low || Low->getParent() != &BB ||
+          changesFlagsBetween(*Low, I))
+        continue;
+      IRBuilder<> B(&I);
+      I.replaceAllUsesWith(B.CreateIntrinsic(
+          Intrinsic::riscv_tt_sfp_cc_splat, I.getType(),
+          {PoisonValue::get(I.getType()), B.getInt32(*Value)}));
+      I.eraseFromParent();
+      RecursivelyDeleteTriviallyDeadInstructions(Operand);
+    }
+}
+
+/// Make sure that the old value of an operation that overwrites an operand is
+/// the same as this operand, by merging the operand into it first if necessary.
+///
+/// Then it doesn't have to be mentioned, because the instruction keeps it. But
+/// where the instruction could have its operands swapped, leave it as an
+/// operand for instruction selection to prevent that.
+void LaneFlags::lowerTiedOperands() {
+  for (BasicBlock &BB : F)
+    for (Instruction &I : make_early_inc_range(BB)) {
+      auto *II = dyn_cast<IntrinsicInst>(&I);
+      if (!II)
+        continue;
+      unsigned Tied, Other = 0;
+      switch (II->getIntrinsicID()) {
+      default:
+        continue;
+      case Intrinsic::riscv_tt_sfp_cc_iadd:
+        Tied = 2;
+        // Only an addition can also overwrite the other operand.
+        if (getImm(*II, 3) == 4)
+          Other = 1;
+        break;
+      case Intrinsic::riscv_tt_sfp_cc_xor:
+        Tied = 2;
+        Other = 1;
+        break;
+      case Intrinsic::riscv_tt_sfp_cc_iadd_setcc:
+      case Intrinsic::riscv_tt_sfp_cc_setexp:
+      case Intrinsic::riscv_tt_sfp_cc_setman:
+      case Intrinsic::riscv_tt_sfp_cc_setsgn:
+        Tied = 2;
+        break;
+      case Intrinsic::riscv_tt_sfp_cc_shft:
+      case Intrinsic::riscv_tt_sfp_cc_gt:
+      case Intrinsic::riscv_tt_sfp_cc_le:
+      case Intrinsic::riscv_tt_sfp_cc_gt_setcc:
+      case Intrinsic::riscv_tt_sfp_cc_le_setcc:
+      case Intrinsic::riscv_tt_sfp_cc_muli:
+      case Intrinsic::riscv_tt_sfp_cc_addi:
+        Tied = 1;
+        break;
+      }
+      Value *Old = II->getArgOperand(0);
+      if (isa<UndefValue>(Old)) {
+        II->setArgOperand(0, PoisonValue::get(Old->getType()));
+        continue;
+      }
+
+      auto IsOld = [&](unsigned Arg) {
+        return stripBitCasts(II->getArgOperand(Arg)) == stripBitCasts(Old);
+      };
+      if (!IsOld(Tied) && Other && IsOld(Other)) {
+        Value *V = II->getArgOperand(Tied);
+        II->setArgOperand(Tied, II->getArgOperand(Other));
+        II->setArgOperand(Other, V);
+      }
+      if (!IsOld(Tied) && getEffect(*II) == LaneFlagEffect::Other) {
+        // This compares disabled lanes too, to change the top of the stack, so
+        // their operand must stay. Compute the result separately.
+        const bool IsGreater =
+            II->getIntrinsicID() == Intrinsic::riscv_tt_sfp_cc_gt_setcc;
+        IRBuilder<> B(II);
+        Value *D = II->getArgOperand(1), *C = II->getArgOperand(2);
+        Value *Move =
+            B.CreateIntrinsic(Intrinsic::riscv_tt_sfp_cc_mov, D->getType(),
+                              {castTo(B, Old, D->getType()), D, B.getInt32(0)});
+        Value *Result = B.CreateIntrinsic(
+            IsGreater ? Intrinsic::riscv_tt_sfp_cc_gt
+                      : Intrinsic::riscv_tt_sfp_cc_le,
+            D->getType(),
+            {PoisonValue::get(Old->getType()), Move, C, B.getInt32(8)});
+        B.CreateIntrinsic(IsGreater ? Intrinsic::riscv_tt_sfp_cc_gt_test
+                                    : Intrinsic::riscv_tt_sfp_cc_le_test,
+                          D->getType(), {D, C, B.getInt32(getImm(*II, 3) & 7)});
+        II->replaceAllUsesWith(Result);
+        II->eraseFromParent();
+        continue;
+      }
+
+      Value *Operand = II->getArgOperand(Tied);
+      if (!IsOld(Tied)) {
+        IRBuilder<> B(II);
+        Operand = B.CreateIntrinsic(
+            Intrinsic::riscv_tt_sfp_cc_mov, Operand->getType(),
+            {castTo(B, Old, Operand->getType()), Operand, B.getInt32(0)});
+        II->setArgOperand(Tied, Operand);
+      }
+      II->setArgOperand(0, Other ? Operand : PoisonValue::get(Old->getType()));
+    }
+}
+
+bool LaneFlags::run() {
+  bool HasMerge = false;
+  for (const Instruction &I : instructions(F))
+    HasMerge |= getIntrinsicID(&I) == Intrinsic::riscv_tt_sfp_assign_lv;
+  auto CanChange = [&](const Instruction &I) {
+    SmallVector<EffectOf, 2> Effects;
+    getEffects(I, Effects);
+    return any_of(Effects, [](const EffectOf &E) {
+      return E.Kind != LaneFlagEffect::Read;
+    });
+  };
+
+  if (!checkKinds()) {
+    // Without any change of the flags, instruction selection can handle merges
+    // by itself, and has more freedom to do so.
+    if (!HasMerge || none_of(instructions(F), CanChange))
+      return false;
+    lowerMerges();
+    lowerTiedOperands();
+    F.addFnAttr(LaneFlagsAttr, "all-lanes");
+    return true;
+  }
+
+  lowerConditions();
+  if (!HasError) {
+    analyze();
+    checkState();
+  }
+  if (IsOptimized && !HasError) {
+    // The length of a recording is a part of the program.
+    const bool HasRecording = any_of(instructions(F), [&](const auto &I) {
+      SmallVector<EffectOf, 2> Effects;
+      getEffects(I, Effects);
+      return any_of(Effects, [](const EffectOf &E) {
+        return E.Kind == LaneFlagEffect::Record;
+      });
+    });
+    if (!HasRecording) {
+      simplifyFlags();
+      if (avoidStack())
+        simplifyFlags();
+    }
+    foldConstants();
+    analyze();
+  }
+  lowerMerges();
+  lowerTiedOperands();
+  if (any_of(instructions(F), CanChange))
+    F.addFnAttr(LaneFlagsAttr, "masked");
+  return true;
+}
+
+bool RISCVSFPU::lowerLaneFlags(Function &F, uint32_t InstrBufAddress,
+                               bool IsOptimized, bool HasError) {
+  return LaneFlags(F, InstrBufAddress, IsOptimized, HasError).run();
+}

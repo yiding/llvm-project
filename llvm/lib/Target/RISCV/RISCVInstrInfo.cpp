@@ -220,8 +220,9 @@ Register RISCVInstrInfo::isStoreToStackSlot(const MachineInstr &MI,
   return 0;
 }
 
-bool RISCVInstrInfo::isReMaterializableImpl(
-    const MachineInstr &MI) const {
+bool RISCVInstrInfo::isReMaterializableImpl(const MachineInstr &MI) const {
+  if (MI.getOpcode() == RISCV::PseudoSFPLI)
+    return RISCVSFPU::isLoadableAnywhere(MI);
   switch (RISCV::getRVVMCOpcode(MI.getOpcode())) {
   case RISCV::VMV_V_X:
   case RISCV::VFMV_V_F:

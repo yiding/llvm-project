@@ -62,6 +62,21 @@ Register getConstantReg(uint32_t Value);
 /// all bits. Return false if it isn't known or not all bits are written.
 bool getLoadImmValue(unsigned Mod, uint16_t Imm, uint32_t &Value);
 
+/// An operation that is only done in lanes that are enabled by the lane flags.
+struct SFPUCCIntrinsicInfo {
+  /// The intrinsic, llvm.riscv.tt.sfp.cc.*.
+  unsigned CC;
+  /// The same operation for all lanes, and whether it accesses state.
+  unsigned AllLanes;
+  /// Whether CC has the value of disabled lanes as an additional first operand.
+  bool HasOld;
+  bool IsState;
+};
+/// Return the information about the intrinsic CC, or about the one for the same
+/// operation as AllLanes. They return null if there is none.
+const SFPUCCIntrinsicInfo *getSFPUCCIntrinsicInfo(unsigned CC);
+const SFPUCCIntrinsicInfo *lookupSFPUCCIntrinsicByAllLanes(unsigned AllLanes);
+
 /// The upper eight bits of an instruction word.
 enum TensixOpcode : uint8_t {
   OP_MOP = 0x01,
@@ -110,6 +125,34 @@ enum TensixOpcode : uint8_t {
   OP_SFPARECIP = 0x99, // The last one on Blackhole.
 };
 
+/// How an instruction changes which lanes are enabled.
+enum class LaneFlagEffect {
+  /// It isn't an SFPU instruction.
+  None,
+  /// It isn't changed, but could matter.
+  Read,
+  /// Some lanes are disabled, or none.
+  Narrow,
+  /// All lanes are enabled.
+  EnableAll,
+  /// sfpcompc, sfppushc and sfppopc with modifier 0.
+  Complement,
+  Push,
+  Pop,
+  /// Any other change of the flags, but not of how many are on the stack.
+  Other,
+  /// Unknown instructions.
+  Unknown,
+  /// The same, and the next instructions are recorded.
+  Record,
+};
+/// Return the effect of the instruction word Word, of which only the bits in
+/// Known are known.
+LaneFlagEffect getLaneFlagEffect(uint32_t Word, uint32_t Known = ~0u);
+/// Return the effect of MI, which can also be an instruction of the core that
+/// pushes something to the coprocessor.
+LaneFlagEffect getLaneFlagEffect(const MachineInstr &MI);
+
 /// Find out what an inline assembly statement pushes to the coprocessor. This
 /// understands .ttinsn with a number or a constant operand, and common
 /// instructions that push nothing. Return false for anything else. GetOperand
@@ -122,6 +165,28 @@ bool parseInlineAsm(const MachineInstr &MI, SmallVectorImpl<uint32_t> &Words);
 /// Where a volatile store to an address goes.
 enum class StoreTarget { InstrBuf, Other, Unknown };
 StoreTarget getStoreTarget(const Value *Ptr, uint32_t InstrBufAddress);
+
+/// Replace conditions by instructions that set the lane flags, and check and
+/// simplify the use of the flags. Remove merges where possible, and put all
+/// operations that remain in the right order to changes of the flags. This has
+/// to be done before instruction selection, even without optimization.
+/// If HasError is set, don't report anything.
+bool lowerLaneFlags(Function &F, uint32_t InstrBufAddress, bool IsOptimized,
+                    bool HasError);
+
+/// The function attribute that lowerLaneFlags adds if the order of SFPU
+/// operations and changes of the lane flags matters. The value is "masked" or,
+/// if only assign.lv depends on the flags, "all-lanes".
+constexpr StringLiteral LaneFlagsAttr = "riscv-sfpu-lane-flags";
+
+/// Add SFPCC as an operand to all instructions that depend on the lane flags or
+/// could change them, if that matters in this function.
+void addLaneFlagOperands(MachineFunction &MF);
+
+/// Whether the constant that MI, a PseudoSFPLI, loads can also be loaded at any
+/// other place where its register is live. Its use of SFPCC is marked as undef
+/// if that is known in a function where the lane flags matter.
+bool isLoadableAnywhere(const MachineInstr &MI);
 
 /// Replace the intrinsics that read and write registers by name by values that
 /// are fixed to these registers where that matters.
