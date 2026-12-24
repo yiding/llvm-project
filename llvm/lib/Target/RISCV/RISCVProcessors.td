@@ -804,14 +804,17 @@ defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureTrapWithEBreak,
                                FeatureFunctionRelativeJumpTables];
 
-// Kernels have to share a small memory with each other and the data they work on.
+// Kernels have to share a small memory with each other and the data they work
+// on. Vectors stay a decision of the program: vector instructions wait for the
+// old value of their destination, and nobody has measured when they are faster.
 defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,
                              TuneSmallUnrollBudget,
+                             TuneNoImplicitVector,
                              TunePostRAScheduler];
 
-// The cores also have parts of F and Zfh. Those can be enabled in addition. The
-// last features say what is missing, and keep the calling convention the same
-// with and without F.
+// The cores also have parts of F and Zfh, and RISCV T2 of Zve32f. Those can be
+// enabled in addition. The last features say what is missing, and keep the
+// calling convention the same with and without F.
 defvar TTBlackholeFeatures = !listconcat(TTBabyCommonFeatures,
                                          [Feature32Bit,
                                           FeatureStdExtZaamo,
@@ -822,6 +825,7 @@ defvar TTBlackholeFeatures = !listconcat(TTBabyCommonFeatures,
                                           FeatureNoFDivSqrt,
                                           FeatureFixedFRM,
                                           FeatureNoFusedFMA,
+                                          FeatureNoVectorIntDiv,
                                           FeatureDefaultSoftFloatABI]);
 
 def TENSTORRENT_BH : RISCVProcessorModel<"tt-bh",
@@ -834,6 +838,25 @@ def TENSTORRENT_BH_TENSIX : RISCVProcessorModel<"tt-bh-tensix",
                                                 !listconcat(TTBlackholeFeatures,
                                                             [FeatureVendorXTTTensixBH]),
                                                 TTBabyTuneFeatures>;
+
+// RISCV T2 also has the vector instructions. This can't be the same CPU, as they
+// hang the other cores.
+defvar TTBlackholeVectorFeatures = [FeatureStdExtZve32f,
+                                    FeatureStdExtZvl128b];
+
+def TENSTORRENT_BH_VECTOR : RISCVProcessorModel<"tt-bh-vector",
+                                                TTBlackholeModel,
+                                                !listconcat(TTBlackholeFeatures,
+                                                            TTBlackholeVectorFeatures),
+                                                TTBabyTuneFeatures>;
+
+def TENSTORRENT_BH_VECTOR_TENSIX
+    : RISCVProcessorModel<"tt-bh-vector-tensix",
+                          TTBlackholeModel,
+                          !listconcat(TTBlackholeFeatures,
+                                      TTBlackholeVectorFeatures,
+                                      [FeatureVendorXTTTensixBH]),
+                          TTBabyTuneFeatures>;
 
 // VeeR EH1 raises the minimum jump-table size: a jump-table dispatch costs
 // 4 to 10 cycles more than a predicted branch tree, and branch trees stay

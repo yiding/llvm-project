@@ -619,6 +619,8 @@ bool RISCVTargetLowering::diagnoseSFPUCallValues(ArrayRef<ISD::InputArg> Ins,
 /// that was split by RISCVCheckSFPU.
 bool RISCVTargetLowering::canMergeStoresTo(unsigned AddressSpace, EVT MemVT,
                                            const MachineFunction &MF) const {
+  if (Subtarget.hasNoImplicitVector() && MemVT.isVector())
+    return false;
   return !Subtarget.hasVendorXTTTensixBH() || !isSFPUType(MemVT);
 }
 

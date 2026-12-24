@@ -18,6 +18,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
+#include "llvm/TargetParser/RISCVTargetParser.h"
 #include "llvm/TargetParser/Triple.h"
 #include <optional>
 
@@ -36,7 +37,9 @@ private:
 
   /// Whether this is a Tenstorrent baby core. Tenstorrent's toolchain uses the
   /// integer types of newlib, unlike other users of this target in LLVM.
-  bool isTTBabyCore() const { return CPU == "tt-bh" || CPU == "tt-bh-tensix"; }
+  bool isTTBabyCore() const {
+    return llvm::RISCV::isTenstorrentBabyCore(CPU);
+  }
 
 public:
   RISCVTargetInfo(const llvm::Triple &Triple, const TargetOptions &)

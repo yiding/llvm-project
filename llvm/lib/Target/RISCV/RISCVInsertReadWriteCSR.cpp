@@ -21,6 +21,7 @@
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachinePassManager.h"
 #include "llvm/IR/Analysis.h"
+#include "llvm/IR/DiagnosticInfo.h"
 using namespace llvm;
 
 #define DEBUG_TYPE "riscv-insert-read-write-csr"
@@ -175,6 +176,28 @@ static bool insertReadWriteCSROnMachineFunction(MachineFunction &MF) {
   const TargetInstrInfo *TII = ST.getInstrInfo();
 
   bool Changed = false;
+
+  // Rounding to nearest needs no write if the CPU can't do anything else.
+  if (ST.hasFixedFRM()) {
+    for (MachineBasicBlock &MBB : MF) {
+      for (MachineInstr &MI : MBB) {
+        int FRMIdx = RISCVII::getFRMOpNum(MI.getDesc());
+        if (FRMIdx < 0 || MI.getOperand(FRMIdx).getImm() == RISCVFPRndMode::DYN)
+          continue;
+        if (MI.getOperand(FRMIdx).getImm() != RISCVFPRndMode::RNE)
+          MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported(
+              MF.getFunction(),
+              "this rounding mode is not supported: this CPU always rounds to "
+              "nearest",
+              MI.getDebugLoc()));
+        MI.getOperand(FRMIdx).setImm(RISCVFPRndMode::DYN);
+        MI.addOperand(MF, MachineOperand::CreateReg(RISCV::FRM, /*isDef=*/false,
+                                                    /*isImp=*/true));
+        Changed = true;
+      }
+    }
+    return Changed;
+  }
 
   for (MachineBasicBlock &MBB : MF) {
     if (!ST.getCLOpts().frm_insert_opt)

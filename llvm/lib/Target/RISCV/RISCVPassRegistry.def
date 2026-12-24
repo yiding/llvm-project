@@ -38,6 +38,7 @@ MODULE_PASS_WITH_PARAMS(
 #define FUNCTION_PASS(NAME, CREATE_PASS)
 #endif
 FUNCTION_PASS("riscv-check-atomics", RISCVCheckAtomicsPass(this))
+FUNCTION_PASS("riscv-check-vector-ops", RISCVCheckVectorOpsPass(this))
 FUNCTION_PASS("riscv-check-sfpu", RISCVCheckSFPUPass(this))
 FUNCTION_PASS("riscv-codegenprepare", RISCVCodeGenPreparePass(this))
 FUNCTION_PASS("riscv-gather-scatter-lowering",

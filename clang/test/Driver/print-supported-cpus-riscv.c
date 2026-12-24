@@ -46,6 +46,8 @@
 // CHECK-RV32-CPU-NEXT: syntacore-scr5-rv32
 // CHECK-RV32-CPU-NEXT: tt-bh
 // CHECK-RV32-CPU-NEXT: tt-bh-tensix
+// CHECK-RV32-CPU-NEXT: tt-bh-vector
+// CHECK-RV32-CPU-NEXT: tt-bh-vector-tensix
 // CHECK-RV32-CPU-NEXT: xt-c9071fdt-rv32
 // CHECK-RV32-CPU-NEXT: xt-c9071fdvt-rv32
 // CHECK-RV32-CPU-NEXT: xt-c9071t-rv32
@@ -89,6 +91,8 @@
 // CHECK-RV32-TUNE-NEXT: syntacore-scr5-rv32
 // CHECK-RV32-TUNE-NEXT: tt-bh
 // CHECK-RV32-TUNE-NEXT: tt-bh-tensix
+// CHECK-RV32-TUNE-NEXT: tt-bh-vector
+// CHECK-RV32-TUNE-NEXT: tt-bh-vector-tensix
 // CHECK-RV32-TUNE-NEXT: xt-c9071fdt-rv32
 // CHECK-RV32-TUNE-NEXT: xt-c9071fdvt-rv32
 // CHECK-RV32-TUNE-NEXT: xt-c9071t-rv32

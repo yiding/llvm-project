@@ -114,8 +114,10 @@
 ; CHECK-NEXT:   no-default-unroll                - Disable default unroll preference.
 ; CHECK-NEXT:   no-fdiv-fsqrt                        - There are no floating-point division and square root instructions, and no vector estimates for them.
 ; CHECK-NEXT:   no-fused-fma                         - The multiply-add instructions round the product.
+; CHECK-NEXT:   no-implicit-vector                   - Don't vectorize scalar code, or use vector instructions to copy memory.
 ; CHECK-NEXT:   no-sink-splat-operands           - Disable sink splat operands to enable .vx, .vf,.wx, and .wf instructions.
 ; CHECK-NEXT:   no-trailing-seq-cst-fence        - Disable trailing fence for seq-cst store.
+; CHECK-NEXT:   no-vector-int-div                    - There are no vector integer division and remainder instructions.
 ; CHECK-NEXT:   optimized-nf2-segment-load-store - vlseg2eN.v and vsseg2eN.v are implemented as a wide memory op and shuffle.
 ; CHECK-NEXT:   optimized-nf3-segment-load-store - vlseg3eN.v and vsseg3eN.v are implemented as a wide memory op and shuffle.
 ; CHECK-NEXT:   optimized-nf4-segment-load-store - vlseg4eN.v and vsseg4eN.v are implemented as a wide memory op and shuffle.

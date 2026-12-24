@@ -2224,6 +2224,15 @@ def FeatureNoFusedFMA
     : SubtargetFeature<"no-fused-fma", "HasNoFusedFMA", "true",
                        "The multiply-add instructions round the product">;
 
+def FeatureNoVectorIntDiv
+    : SubtargetFeature<"no-vector-int-div", "HasNoVectorIntDiv", "true",
+                       "There are no vector integer division and remainder "
+                       "instructions">;
+def TuneNoImplicitVector
+    : SubtargetFeature<"no-implicit-vector", "HasNoImplicitVector", "true",
+                       "Don't vectorize scalar code, or use vector instructions "
+                       "to copy memory">;
+
 def FeatureDefaultSoftFloatABI
     : SubtargetFeature<"default-soft-float-abi", "HasDefaultSoftFloatABI",
                        "true",

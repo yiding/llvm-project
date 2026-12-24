@@ -40,6 +40,7 @@ add_llvm_target(RISCVCodeGen
   RISCVAsmPrinter.cpp
   RISCVCallingConv.cpp
   RISCVCheckAtomics.cpp
+  RISCVCheckVectorOps.cpp
   RISCVCheckSFPU.cpp
   RISCVCodeGenPassBuilder.cpp
   RISCVCodeGenPrepare.cpp

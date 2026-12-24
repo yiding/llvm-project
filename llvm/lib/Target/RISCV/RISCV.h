@@ -333,6 +333,19 @@ public:
 FunctionPass *createRISCVCheckAtomicsLegacyPass();
 void initializeRISCVCheckAtomicsLegacyPass(PassRegistry &);
 
+/// Reports vector operations that a CPU has no instruction for, and replaces
+/// conversions which round towards zero if it can't do that.
+class RISCVCheckVectorOpsPass
+    : public RequiredPassInfoMixin<RISCVCheckVectorOpsPass> {
+  const RISCVTargetMachine *TM;
+
+public:
+  RISCVCheckVectorOpsPass(const RISCVTargetMachine *TM) : TM(TM) {}
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM);
+};
+FunctionPass *createRISCVCheckVectorOpsLegacyPass();
+void initializeRISCVCheckVectorOpsLegacyPass(PassRegistry &);
+
 /// Reports generic operations on SFPU values, which only intrinsics support.
 class RISCVCheckSFPUPass : public RequiredPassInfoMixin<RISCVCheckSFPUPass> {
   const RISCVTargetMachine *TM;

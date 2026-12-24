@@ -125,15 +125,17 @@ public:
       std::optional<FastMathFlags> FMF) const override;
 
   bool shouldExpandReduction(const IntrinsicInst *II) const override;
+  /// Whether passes may turn scalar code into vectors.
+  bool canVectorize() const {
+    return ST->hasVInstructions() && !ST->hasNoImplicitVector();
+  }
+
   bool supportsScalableVectors() const override {
     // VLEN=32 support is incomplete.
-    return ST->hasVInstructions() &&
-           (ST->getRealMinVLen() >= RISCV::RVVBitsPerBlock);
+    return canVectorize() && (ST->getRealMinVLen() >= RISCV::RVVBitsPerBlock);
   }
   bool enableOrderedReductions() const override { return true; }
-  bool enableScalableVectorization() const override {
-    return ST->hasVInstructions();
-  }
+  bool enableScalableVectorization() const override { return canVectorize(); }
   bool preferTailFoldingOverEpilogue(TailFoldingInfo *TFI) const override {
     return ST->hasVInstructions();
   }
@@ -184,7 +186,7 @@ public:
                           MemIntrinsicInfo &Info) const override;
 
   unsigned getMinVectorRegisterBitWidth() const override {
-    return ST->useRVVForFixedLengthVectors() ? 16 : 0;
+    return canVectorize() && ST->useRVVForFixedLengthVectors() ? 16 : 0;
   }
 
   InstructionCost
@@ -521,7 +523,7 @@ public:
       // only register that can be used to hold a mask.
       // FIXME: Should we conservatively return 31 as the number of usable
       // vector registers?
-      return ST->hasVInstructions() ? 32 : 0;
+      return canVectorize() ? 32 : 0;
     }
     llvm_unreachable("unknown register class");
   }

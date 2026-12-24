@@ -18,6 +18,7 @@
 ; CHECK-NEXT: riscv-external-intrinsics<final>
 ; CHECK-NEXT: function
 ; CHECK-NEXT:   riscv-check-atomics
+; CHECK-NEXT:   riscv-check-vector-ops
 ; CHECK-NEXT:   riscv-check-sfpu
 ; CHECK-NEXT:   atomic-expand
 ; CHECK-NEXT:   riscv-zacas-abi-fix

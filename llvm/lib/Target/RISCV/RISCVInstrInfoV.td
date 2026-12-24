@@ -11,6 +11,13 @@
 ///
 //===----------------------------------------------------------------------===//
 
+// Not in RISCVFeatures.td, where "not" is unknown.
+def HasVIntDiv
+    : Predicate<"!Subtarget->hasNoVectorIntDiv()">,
+      AssemblerPredicate<(all_of (not FeatureNoVectorIntDiv)),
+                         "vector integer division, which this CPU doesn't "
+                         "have">;
+
 //===----------------------------------------------------------------------===//
 // Operand and SDNode transformation definitions.
 //===----------------------------------------------------------------------===//
@@ -1346,10 +1353,12 @@ defm VMULHU_V : VMUL_MV_V_X<"vmulhu", 0b100100>;
 defm VMULHSU_V : VMUL_MV_V_X<"vmulhsu", 0b100110>;
 
 // Vector Integer Divide Instructions
+let Predicates = [HasVInstructions, HasVIntDiv] in {
 defm VDIVU_V : VDIV_MV_V_X<"vdivu", 0b100000>;
 defm VDIV_V : VDIV_MV_V_X<"vdiv", 0b100001>;
 defm VREMU_V : VDIV_MV_V_X<"vremu", 0b100010>;
 defm VREM_V : VDIV_MV_V_X<"vrem", 0b100011>;
+} // Predicates = [HasVInstructions, HasVIntDiv]
 
 // Vector Widening Integer Multiply Instructions
 let Constraints = "@earlyclobber $vd", VS1VS2Constraint = WidenV,
@@ -1442,8 +1451,10 @@ defm VFWSUB_W : VWALU_FV_V_F<"vfwsub", 0b110110, "w">;
 // Vector Single-Width Floating-Point Multiply/Divide Instructions
 let Uses = [FRM, VL, VTYPE], mayRaiseFPException = true in {
 defm VFMUL_V : VMUL_FV_V_F<"vfmul", 0b100100>;
+let Predicates = [HasVInstructionsAnyF, HasFDivSqrt] in {
 defm VFDIV_V : VDIV_FV_V_F<"vfdiv", 0b100000>;
 defm VFRDIV_V : VDIV_FV_F<"vfrdiv", 0b100001>;
+} // Predicates = [HasVInstructionsAnyF, HasFDivSqrt]
 }
 
 // Vector Widening Floating-Point Multiply
@@ -1473,6 +1484,7 @@ defm VFWNMSAC_V : VWMAC_FV_V_F<"vfwnmsac", 0b111111>;
 } // Uses = [FRM, VL, VTYPE], mayRaiseFPException = true, DestEEW = EEWSEWx2
 
 // Vector Floating-Point Square-Root Instruction
+let Predicates = [HasVInstructionsAnyF, HasFDivSqrt] in {
 let Uses = [FRM, VL, VTYPE], mayRaiseFPException = true in {
 def VFSQRT_V : VSQR_FV_VS2<"vfsqrt.v", 0b010011, 0b00000>;
 def VFREC7_V : VRCP_FV_VS2<"vfrec7.v", 0b010011, 0b00101>;
@@ -1480,6 +1492,7 @@ def VFREC7_V : VRCP_FV_VS2<"vfrec7.v", 0b010011, 0b00101>;
 
 let mayRaiseFPException = true in
 def VFRSQRT7_V : VRCP_FV_VS2<"vfrsqrt7.v", 0b010011, 0b00100>;
+} // Predicates = [HasVInstructionsAnyF, HasFDivSqrt]
 
 // Vector Floating-Point MIN/MAX Instructions
 let mayRaiseFPException = true in {

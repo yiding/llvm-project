@@ -574,24 +574,29 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
         .lower();
   }
 
+  LegalityPredicate VecDivPred =
+      all(LegalityPredicate(typeIsLegalIntOrFPVec(0, IntOrFPVecTys, ST)),
+          LegalityPredicate([&ST](const LegalityQuery &) {
+            return !ST.hasNoVectorIntDiv();
+          }));
   if (ST.hasStdExtM()) {
     getActionDefinitionsBuilder({G_SDIV, G_UDIV, G_UREM})
         .legalFor({sXLen})
-        .legalIf(typeIsLegalIntOrFPVec(0, IntOrFPVecTys, ST))
+        .legalIf(VecDivPred)
         .customFor({s32})
         .libcallFor({sDoubleXLen})
         .clampScalar(0, s32, sDoubleXLen)
         .widenScalarToNextPow2(0);
     getActionDefinitionsBuilder(G_SREM)
         .legalFor({sXLen})
-        .legalIf(typeIsLegalIntOrFPVec(0, IntOrFPVecTys, ST))
+        .legalIf(VecDivPred)
         .libcallFor({sDoubleXLen})
         .clampScalar(0, sXLen, sDoubleXLen)
         .widenScalarToNextPow2(0);
   } else {
     getActionDefinitionsBuilder({G_UDIV, G_SDIV, G_UREM, G_SREM})
         .libcallFor({sXLen, sDoubleXLen})
-        .legalIf(typeIsLegalIntOrFPVec(0, IntOrFPVecTys, ST))
+        .legalIf(VecDivPred)
         .clampScalar(0, sXLen, sDoubleXLen)
         .widenScalarToNextPow2(0);
   }

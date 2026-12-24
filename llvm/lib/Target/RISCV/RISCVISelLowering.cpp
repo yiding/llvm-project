@@ -1962,6 +1962,39 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
     }
   }
 
+  if (Subtarget.hasVInstructions()) {
+    // Unroll what there are no instructions for. RISCVCheckVectorOps rejects
+    // scalable vectors, for which this is not possible.
+    for (MVT VT : MVT::vector_valuetypes()) {
+      if (!isTypeLegal(VT) ||
+          (Subtarget.hasVendorXTTTensixBH() && RISCVSFPU::isSFPUType(VT)))
+        continue;
+      if (VT.getVectorElementType().isFloatingPoint()) {
+        if (Subtarget.hasNoFDivSqrt())
+          setOperationAction(
+              {ISD::FDIV, ISD::FSQRT, ISD::STRICT_FDIV, ISD::STRICT_FSQRT}, VT,
+              Expand);
+        if (Subtarget.hasNoFusedFMA()) {
+          setOperationAction({ISD::FMA, ISD::STRICT_FMA}, VT, Expand);
+          if (isOperationLegalOrCustom(ISD::FMUL, VT))
+            setOperationAction(ISD::FMULADD, VT, Custom);
+        }
+        continue;
+      }
+      if (Subtarget.hasNoVectorIntDiv())
+        setOperationAction({ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM,
+                            ISD::MASKED_SDIV, ISD::MASKED_UDIV,
+                            ISD::MASKED_SREM, ISD::MASKED_UREM, ISD::VP_SDIV,
+                            ISD::VP_UDIV, ISD::VP_SREM, ISD::VP_UREM},
+                           VT, Expand);
+      // The custom lowering needs to round towards zero.
+      if (Subtarget.hasFixedFRM() && !Subtarget.hasStdExtZvbb())
+        setOperationAction(
+            {ISD::CTLZ, ISD::CTLZ_ZERO_POISON, ISD::CTTZ_ZERO_POISON}, VT,
+            Expand);
+    }
+  }
+
   if (Subtarget.hasStdExtZaamo())
     setOperationAction(ISD::ATOMIC_LOAD_SUB,
                        {MVT::i8, MVT::i16, MVT::i32, XLenVT}, Expand);
@@ -3911,6 +3944,101 @@ static SDValue getFCVTTowardZeroFixedFRM(SDValue Src, bool IsSigned,
   return DAG.getNode(ISD::SUB, DL, XLenVT, Int, Adjust);
 }
 
+static SDValue SplitVectorOp(SDValue Op, SelectionDAG &DAG);
+
+/// Convert floating-point to integer vectors like getFCVTTowardZeroFixedFRM.
+/// This is for FP_TO_[SU]INT, their strict and their saturating forms.
+static SDValue lowerVectorFP_TO_INTFixedFRM(SDValue Op, SelectionDAG &DAG,
+                                            const RISCVTargetLowering &TLI) {
+  SDLoc DL(Op);
+  bool IsStrict = Op->isStrictFPOpcode();
+  bool IsSat = Op.getOpcode() == ISD::FP_TO_SINT_SAT ||
+               Op.getOpcode() == ISD::FP_TO_UINT_SAT;
+  bool IsSigned = Op.getOpcode() == ISD::FP_TO_SINT_SAT ||
+                  Op.getOpcode() == ISD::FP_TO_SINT ||
+                  Op.getOpcode() == ISD::STRICT_FP_TO_SINT;
+  SDValue Src = Op.getOperand(IsStrict ? 1 : 0);
+  MVT DstVT = Op.getSimpleValueType();
+
+  // Always convert from f32 to i32, and do the rest with other operations.
+  MVT FPVT = MVT::getVectorVT(MVT::f32, DstVT.getVectorElementCount());
+  MVT IntVT = FPVT.changeVectorElementTypeToInteger();
+  if (!TLI.isTypeLegal(FPVT)) {
+    assert(!IsStrict && "Can't split strict operations yet");
+    return SplitVectorOp(Op, DAG);
+  }
+  if (Src.getValueType() != FPVT)
+    Src = DAG.getNode(ISD::FP_EXTEND, DL, FPVT, Src);
+  Src = DAG.getFreeze(Src);
+
+  MVT ContainerFPVT = FPVT;
+  MVT ContainerIntVT = IntVT;
+  SDValue ContainerSrc = Src;
+  const RISCVSubtarget &Subtarget = TLI.getSubtarget();
+  if (FPVT.isFixedLengthVector()) {
+    ContainerFPVT = getContainerForFixedLengthVector(FPVT, Subtarget);
+    ContainerIntVT = ContainerFPVT.changeVectorElementTypeToInteger();
+    ContainerSrc = convertToScalableVector(ContainerFPVT, Src, DAG, Subtarget);
+  }
+  auto [Mask, VL] = getDefaultVLOps(FPVT, ContainerFPVT, DL, DAG, Subtarget);
+  SDValue Int = DAG.getNode(
+      IsSigned ? RISCVISD::VFCVT_RM_X_F_VL : RISCVISD::VFCVT_RM_XU_F_VL, DL,
+      ContainerIntVT, ContainerSrc, Mask,
+      DAG.getTargetConstant(RISCVFPRndMode::DYN, DL, Subtarget.getXLenVT()),
+      VL);
+  if (FPVT.isFixedLengthVector())
+    Int = convertFromScalableVector(IntVT, Int, DAG, Subtarget);
+
+  SDValue Rounded =
+      DAG.getNode(IsSigned ? ISD::SINT_TO_FP : ISD::UINT_TO_FP, DL, FPVT, Int);
+  SDValue RoundedAbs =
+      IsSigned ? DAG.getNode(ISD::FABS, DL, FPVT, Rounded) : Rounded;
+  MVT CondVT = FPVT.changeVectorElementType(MVT::i1);
+  SDValue TooLarge =
+      DAG.getSetCC(DL, CondVT, DAG.getNode(ISD::FABS, DL, FPVT, Src),
+                   RoundedAbs, ISD::SETOLT);
+  // This is one, or minus one if the result is negative.
+  SDValue Unit = DAG.getConstant(1, DL, IntVT);
+  if (IsSigned)
+    Unit = DAG.getNode(
+        ISD::OR, DL, IntVT,
+        DAG.getNode(ISD::SRA, DL, IntVT, Int, DAG.getConstant(31, DL, IntVT)),
+        Unit);
+  SDValue Res = DAG.getSelect(DL, IntVT, TooLarge,
+                              DAG.getNode(ISD::SUB, DL, IntVT, Int, Unit), Int);
+
+  unsigned DstBits = DstVT.getScalarSizeInBits();
+  if (IsSat) {
+    unsigned SatBits =
+        cast<VTSDNode>(Op.getOperand(1))->getVT().getScalarSizeInBits();
+    if (IsSigned && SatBits < 32) {
+      Res = DAG.getNode(
+          ISD::SMIN, DL, IntVT, Res,
+          DAG.getConstant(APInt::getSignedMaxValue(SatBits).sext(32), DL,
+                          IntVT));
+      Res = DAG.getNode(
+          ISD::SMAX, DL, IntVT, Res,
+          DAG.getConstant(APInt::getSignedMinValue(SatBits).sext(32), DL,
+                          IntVT));
+    } else if (SatBits < 32) {
+      Res = DAG.getNode(
+          ISD::UMIN, DL, IntVT, Res,
+          DAG.getConstant(APInt::getMaxValue(SatBits).zext(32), DL, IntVT));
+    }
+    Res = DAG.getSelect(DL, IntVT,
+                        DAG.getSetCC(DL, CondVT, Src, Src, ISD::SETUNE),
+                        DAG.getConstant(0, DL, IntVT), Res);
+  }
+  if (DstBits == 1)
+    Res =
+        DAG.getSetCC(DL, DstVT, Res, DAG.getConstant(0, DL, IntVT), ISD::SETNE);
+  else if (DstBits < 32)
+    Res = DAG.getNode(ISD::TRUNCATE, DL, DstVT, Res);
+  assert(Res.getValueType() == DstVT && "Unexpected element type");
+  // Without fflags, strict operations have no other effects.
+  return IsStrict ? DAG.getMergeValues({Res, Op.getOperand(0)}, DL) : Res;
+}
+
 static SDValue lowerFP_TO_INT_SAT(SDValue Op, SelectionDAG &DAG,
                                   const RISCVSubtarget &Subtarget) {
   // RISC-V FP-to-int conversions saturate to the destination register size, but
@@ -4103,6 +4231,83 @@ static RISCVFPRndMode::RoundingMode matchRoundingOp(unsigned Opc) {
   return RISCVFPRndMode::Invalid;
 }
 
+/// Round to an integer in any way, on a CPU that can only convert to the
+/// nearest one. This is also for the strict operations, since there are no
+/// fflags.
+static SDValue lowerVectorFRoundFixedFRM(SDValue Op, SelectionDAG &DAG,
+                                         const RISCVSubtarget &Subtarget) {
+  SDLoc DL(Op);
+  bool IsStrict = Op->isStrictFPOpcode();
+  MVT VT = Op.getSimpleValueType();
+  MVT IntVT = VT.changeVectorElementTypeToInteger();
+  MVT CondVT = VT.changeVectorElementType(MVT::i1);
+  SDValue Src = DAG.getFreeze(Op.getOperand(IsStrict ? 1 : 0));
+  SDValue Abs = DAG.getNode(ISD::FABS, DL, VT, Src);
+  SDValue Zero = DAG.getConstantFP(0.0, DL, VT);
+  SDValue One = DAG.getConstantFP(1.0, DL, VT);
+
+  auto ToNearest = [&](SDValue V) {
+    return DAG.getNode(ISD::SINT_TO_FP, DL, VT,
+                       DAG.getNode(ISD::LRINT, DL, IntVT, V));
+  };
+  // Res + Sign if LHS < RHS.
+  auto Adjust = [&](SDValue Res, unsigned Opcode, SDValue LHS, SDValue RHS,
+                    ISD::CondCode CC) {
+    return DAG.getNode(Opcode, DL, VT, Res,
+                       DAG.getSelect(DL, VT,
+                                     DAG.getSetCC(DL, CondVT, LHS, RHS, CC),
+                                     One, Zero));
+  };
+
+  SDValue Res;
+  switch (Op.getOpcode()) {
+  default:
+    llvm_unreachable("Unexpected opcode");
+  case ISD::FRINT:
+  case ISD::FNEARBYINT:
+  case ISD::FROUNDEVEN:
+  case ISD::STRICT_FNEARBYINT:
+  case ISD::STRICT_FROUNDEVEN:
+    Res = ToNearest(Src);
+    break;
+  case ISD::FFLOOR:
+  case ISD::STRICT_FFLOOR:
+    Res = ToNearest(Src);
+    Res = Adjust(Res, ISD::FSUB, Src, Res, ISD::SETOLT);
+    break;
+  case ISD::FCEIL:
+  case ISD::STRICT_FCEIL:
+    Res = ToNearest(Src);
+    Res = Adjust(Res, ISD::FADD, Res, Src, ISD::SETOLT);
+    break;
+  case ISD::FTRUNC:
+  case ISD::STRICT_FTRUNC:
+  case ISD::FROUND:
+  case ISD::STRICT_FROUND:
+    Res = ToNearest(Abs);
+    Res = Adjust(Res, ISD::FSUB, Abs, Res, ISD::SETOLT);
+    // Half is rounded away from zero. The difference is exact.
+    if (Op.getOpcode() == ISD::FROUND || Op.getOpcode() == ISD::STRICT_FROUND)
+      Res = Adjust(Res, ISD::FADD, DAG.getConstantFP(0.5, DL, VT),
+                   DAG.getNode(ISD::FSUB, DL, VT, Abs, Res), ISD::SETOLE);
+    break;
+  }
+
+  // The sign matters for zero. Values without a fraction may not fit in the
+  // integer. Keep them, and NaN.
+  Res = DAG.getNode(ISD::FCOPYSIGN, DL, VT, Res, Src);
+  const fltSemantics &Sem = VT.getFltSemantics();
+  APFloat MaxVal =
+      scalbn(APFloat::getOne(Sem), APFloat::semanticsPrecision(Sem) - 1,
+             APFloat::rmNearestTiesToEven);
+  Res = DAG.getSelect(DL, VT,
+                      DAG.getSetCC(DL, CondVT, Abs,
+                                   DAG.getConstantFP(MaxVal, DL, VT),
+                                   ISD::SETOLT),
+                      Res, Src);
+  return IsStrict ? DAG.getMergeValues({Res, Op.getOperand(0)}, DL) : Res;
+}
+
 // Expand vector FTRUNC, FCEIL, FFLOOR and FROUND by converting to
 // the integer domain and back. Taking care to avoid converting values that are
 // nan or already correct.
@@ -4111,6 +4316,9 @@ lowerVectorFTRUNC_FCEIL_FFLOOR_FROUND(SDValue Op, SelectionDAG &DAG,
                                       const RISCVSubtarget &Subtarget) {
   MVT VT = Op.getSimpleValueType();
   assert(VT.isVector() && "Unexpected type");
+
+  if (Subtarget.hasFixedFRM())
+    return lowerVectorFRoundFixedFRM(Op, DAG, Subtarget);
 
   SDLoc DL(Op);
 
@@ -4200,6 +4408,9 @@ lowerVectorFTRUNC_FCEIL_FFLOOR_FROUND(SDValue Op, SelectionDAG &DAG,
 static SDValue
 lowerVectorStrictFTRUNC_FCEIL_FFLOOR_FROUND(SDValue Op, SelectionDAG &DAG,
                                             const RISCVSubtarget &Subtarget) {
+  if (Subtarget.hasFixedFRM())
+    return lowerVectorFRoundFixedFRM(Op, DAG, Subtarget);
+
   SDLoc DL(Op);
   MVT VT = Op.getSimpleValueType();
   SDValue Chain = Op.getOperand(0);
@@ -4358,6 +4569,9 @@ static SDValue lowerVectorXRINT_XROUND(SDValue Op, SelectionDAG &DAG,
   MVT DstVT = Op.getSimpleValueType();
   SDValue Src = Op.getOperand(0);
   MVT SrcVT = Src.getSimpleValueType();
+  if (!isFRMSupported(matchRoundingOp(Op.getOpcode()), Subtarget))
+    return DAG.getNode(ISD::FP_TO_SINT, DL, DstVT,
+                       DAG.getNode(ISD::FROUND, DL, SrcVT, Src));
   assert(SrcVT.isVector() && DstVT.isVector() &&
          !(SrcVT.isFixedLengthVector() ^ DstVT.isFixedLengthVector()) &&
          "Unexpected type");
@@ -9181,6 +9395,8 @@ SDValue RISCVTargetLowering::LowerOperation(SDValue Op,
       return lowerINT_TO_FP(Op, DAG, Subtarget);
     if (!VT.isVector())
       return Op;
+    if (Subtarget.hasFixedFRM() && VT.isInteger())
+      return lowerVectorFP_TO_INTFixedFRM(Op, DAG, *this);
     SDLoc DL(Op);
     MVT EltVT = VT.getVectorElementType();
     MVT SrcEltVT = SrcVT.getVectorElementType();
@@ -9313,7 +9529,27 @@ SDValue RISCVTargetLowering::LowerOperation(SDValue Op,
   }
   case ISD::FP_TO_SINT_SAT:
   case ISD::FP_TO_UINT_SAT:
+    if (Subtarget.hasFixedFRM() && Op.getValueType().isVector())
+      return lowerVectorFP_TO_INTFixedFRM(Op, DAG, *this);
     return lowerFP_TO_INT_SAT(Op, DAG, Subtarget);
+  case ISD::FMULADD: {
+    // This is for vectors on CPUs where vfmadd doesn't fuse the operations.
+    SDLoc DL(Op);
+    MVT VT = Op.getSimpleValueType();
+    MVT ContainerVT = VT;
+    SmallVector<SDValue, 5> Ops(Op->op_values());
+    if (VT.isFixedLengthVector()) {
+      ContainerVT = getContainerForFixedLengthVector(VT);
+      for (SDValue &V : Ops)
+        V = convertToScalableVector(ContainerVT, V, DAG, Subtarget);
+    }
+    auto [Mask, VL] = getDefaultVLOps(VT, ContainerVT, DL, DAG, Subtarget);
+    Ops.append({Mask, VL});
+    SDValue Res = DAG.getNode(RISCVISD::VFMADD_VL, DL, ContainerVT, Ops);
+    return VT.isFixedLengthVector()
+               ? convertFromScalableVector(VT, Res, DAG, Subtarget)
+               : Res;
+  }
   case ISD::FP_TO_BF16: {
     // Custom lower to ensure the libcall return is passed in an FPR on hard
     // float ABIs.
@@ -22510,7 +22746,8 @@ combineVectorSizedSetCCEquality(EVT VT, SDValue X, SDValue Y, ISD::CondCode CC,
   if (!IsVectorBitCastCheap(X) || !IsVectorBitCastCheap(Y))
     return SDValue();
 
-  if (DAG.getMachineFunction().getFunction().hasFnAttribute(
+  if (Subtarget.hasNoImplicitVector() ||
+      DAG.getMachineFunction().getFunction().hasFnAttribute(
           Attribute::NoImplicitFloat))
     return SDValue();
 
@@ -23034,6 +23271,10 @@ struct NodeExtensionHelper {
 
     assert((Opc == ISD::SPLAT_VECTOR || Opc == RISCVISD::VMV_V_X_VL) &&
            "Unexpected Opcode");
+
+    // The bits of a floating-point constant don't say anything here.
+    if (VT.isFloatingPoint())
+      return;
 
     // The pasthru must be undef for tail agnostic.
     if (Opc == RISCVISD::VMV_V_X_VL && !OrigOperand.getOperand(0).isUndef())
@@ -31904,8 +32145,8 @@ EVT RISCVTargetLowering::getOptimalMemOpType(
   if (!Subtarget.hasVInstructions())
     return MVT::Other;
 
-  // The best type could be that of an SFPU value.
-  if (Subtarget.hasVendorXTTTensixBH())
+  // With Tensix, the best type could be that of an SFPU value.
+  if (Subtarget.hasNoImplicitVector() || Subtarget.hasVendorXTTTensixBH())
     return MVT::Other;
 
   if (FuncAttributes.hasFnAttr(Attribute::NoImplicitFloat))

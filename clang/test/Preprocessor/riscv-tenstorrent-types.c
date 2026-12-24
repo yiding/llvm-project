@@ -5,6 +5,8 @@
 // RUN:   | FileCheck %s --check-prefixes=CHECK,TT
 // RUN: %clang_cc1 -E -dM -triple riscv32-unknown-elf -target-cpu tt-bh-tensix \
 // RUN:   %s | FileCheck %s --check-prefixes=CHECK,TT
+// RUN: %clang_cc1 -E -dM -triple riscv32-unknown-elf -target-cpu \
+// RUN:   tt-bh-vector-tensix %s | FileCheck %s --check-prefixes=CHECK,TT
 // RUN: %clang_cc1 -E -dM -triple riscv32-unknown-elf %s \
 // RUN:   | FileCheck %s --check-prefixes=CHECK,OTHER
 

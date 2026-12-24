@@ -34,6 +34,7 @@
 ; CHECK-NEXT:     RISC-V map external names to intrinsics
 ; CHECK-NEXT:     FunctionPass Manager
 ; CHECK-NEXT:       RISC-V check atomics
+; CHECK-NEXT:       RISC-V check vector operations
 ; CHECK-NEXT:       RISC-V check SFPU values
 ; CHECK-NEXT:       Expand Atomic instructions
 ; CHECK-NEXT:       RISC-V Zacas ABI fix

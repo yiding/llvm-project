@@ -507,6 +507,10 @@ Makes programs 10x faster by doing Special New Thing.
   instructions differ from the standard on these cores. New features describe
   what is missing: `no-fdiv-fsqrt`, `fixed-frm` and `no-fused-fma`. The ABI stays
   `ilp32`.
+* Added `-mcpu=tt-bh-vector` and `-mcpu=tt-bh-vector-tensix` for the baby core of
+  Tenstorrent Blackhole with vector instructions. The new `no-vector-int-div`
+  feature describes missing instructions, and `no-implicit-vector` keeps the
+  compiler from using vectors where the program does not.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

@@ -63,6 +63,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVZacasABIFixLegacyPass(*PR);
   initializeRISCVExternalIntrinsicsLegacyPass(*PR);
   initializeRISCVCheckAtomicsLegacyPass(*PR);
+  initializeRISCVCheckVectorOpsLegacyPass(*PR);
   initializeRISCVCheckSFPULegacyPass(*PR);
   initializeRISCVExpandPseudoPostRALegacyPass(*PR);
   initializeRISCVMergeBaseOffsetLegacyPass(*PR);
@@ -431,6 +432,7 @@ void RISCVPassConfig::addRegAssignAndRewriteOptimized() {
 void RISCVPassConfig::addIRPasses() {
   addPass(createRISCVExternalIntrinsicsLegacyPass());
   addPass(createRISCVCheckAtomicsLegacyPass());
+  addPass(createRISCVCheckVectorOpsLegacyPass());
   addPass(createRISCVCheckSFPULegacyPass());
   addPass(createAtomicExpandLegacyPass());
   addPass(createRISCVZacasABIFixLegacyPass());

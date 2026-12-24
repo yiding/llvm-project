@@ -832,6 +832,31 @@ library functions do not. Use the `denormal-fp-math` function attribute with
 either IEEE half or `bfloat` values, depending on a bit in a CSR, and the
 compiler assumes IEEE half.
 
+## Vectors on Tenstorrent Baby Cores
+
+One of the baby cores in Blackhole, RISCV T2, also has [most of the `Zve32f`
+instructions](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md#v-standard-extension-for-vector-operations),
+with a `VLEN` of 128. Vector instructions hang the other cores, so there are
+separate CPUs, `tt-bh-vector` and `tt-bh-vector-tensix`. `-march=` with `zve32f`
+works too, but as this only implies a `VLEN` of at least 32, fixed-length vectors
+are split into scalars unless `zvl128b` is also there.
+
+- The compiler does not use vectors on its own, neither for loops and scalar
+  code nor for `memcpy`. Remove the `no-implicit-vector` feature to change this.
+- Vector floating-point operations differ from IEEE 754 as described above.
+  Conversions to integers round towards zero, also with intrinsics such as
+  `__riscv_vfcvt_rtz_x_f_v_i32m1`, which become a sequence of several
+  instructions. Intrinsics with a static rounding mode other than to nearest are
+  errors.
+- There are no instructions for integer division (`no-vector-int-div`), and for
+  floating-point division, square root and estimates (`no-fdiv-fsqrt`). The
+  intrinsics for them are errors. Operations on fixed-length vectors are done for
+  each element. Scalable vectors can't be split, so these operations, and
+  `llvm.fma`, are errors for them, except for integer divisions by a constant.
+
+`<32 x float>` and `<32 x i32>` values of the SFPU intrinsics are always in SFPU
+registers. The two kinds of vectors can be used in one function.
+
 ## `ebreak` on Tenstorrent Baby Cores
 
 `ebreak` pauses a baby core for a debugger. On Wormhole and Blackhole, a hardware

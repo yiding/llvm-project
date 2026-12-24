@@ -559,6 +559,22 @@
 // RUN: %clang --target=riscv32 -### -c %s 2>&1 -mtune=tt-bh-tensix | FileCheck -check-prefix=MTUNE-TT-BH-TENSIX %s
 // MTUNE-TT-BH-TENSIX: "-tune-cpu" "tt-bh-tensix"
 
+// RUN: %clang --target=riscv32 -### -c %s 2>&1 -mcpu=tt-bh-vector | FileCheck -check-prefix=MCPU-TT-BH-VECTOR %s
+// COM: The list of extensions are tested in `test/Driver/print-enabled-extensions/riscv-tt-bh-vector.c`
+// MCPU-TT-BH-VECTOR: "-target-cpu" "tt-bh-vector"
+// MCPU-TT-BH-VECTOR-SAME: "-target-abi" "ilp32"
+
+// RUN: %clang --target=riscv32 -### -c %s 2>&1 -mtune=tt-bh-vector | FileCheck -check-prefix=MTUNE-TT-BH-VECTOR %s
+// MTUNE-TT-BH-VECTOR: "-tune-cpu" "tt-bh-vector"
+
+// RUN: %clang --target=riscv32 -### -c %s 2>&1 -mcpu=tt-bh-vector-tensix | FileCheck -check-prefix=MCPU-TT-BH-VECTOR-TENSIX %s
+// COM: The list of extensions are tested in `test/Driver/print-enabled-extensions/riscv-tt-bh-vector-tensix.c`
+// MCPU-TT-BH-VECTOR-TENSIX: "-target-cpu" "tt-bh-vector-tensix"
+// MCPU-TT-BH-VECTOR-TENSIX-SAME: "-target-abi" "ilp32"
+
+// RUN: %clang --target=riscv32 -### -c %s 2>&1 -mtune=tt-bh-vector-tensix | FileCheck -check-prefix=MTUNE-TT-BH-VECTOR-TENSIX %s
+// MTUNE-TT-BH-VECTOR-TENSIX: "-tune-cpu" "tt-bh-vector-tensix"
+
 // RUN: %clang --target=riscv64 -### -c %s 2>&1 -mcpu=syntacore-scr3-rv64 | FileCheck -check-prefix=MCPU-SYNTACORE-SCR3-RV64 %s
 // MCPU-SYNTACORE-SCR3-RV64: "-target-cpu" "syntacore-scr3-rv64"
 // MCPU-SYNTACORE-SCR3-RV64-SAME: "-target-feature" "+m"
