@@ -2185,6 +2185,12 @@ def FeatureTrapWithEBreak
 def HasTrapWithEBreak : Predicate<"Subtarget->hasTrapWithEBreak()">;
 def NoTrapWithEBreak : Predicate<"!Subtarget->hasTrapWithEBreak()">;
 
+def FeatureFunctionRelativeJumpTables
+    : SubtargetFeature<"function-relative-jump-tables",
+                       "HasFunctionRelativeJumpTables", "true",
+                       "Use offsets from the start of the function in jump "
+                       "tables, so that code can be moved without its data">;
+
 def FeatureTaggedGlobals : SubtargetFeature<"tagged-globals",
     "AllowTaggedGlobals",
     "true", "Use an instruction sequence for taking the address of a global "

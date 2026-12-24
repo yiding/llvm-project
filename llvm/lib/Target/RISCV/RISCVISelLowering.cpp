@@ -31457,7 +31457,30 @@ bool RISCVTargetLowering::shouldConvertFpToSat(unsigned Op, EVT FPVT,
   }
 }
 
+bool RISCVTargetLowering::isJumpTableRelative() const {
+  return Subtarget.hasFunctionRelativeJumpTables() ||
+         TargetLowering::isJumpTableRelative();
+}
+
+SDValue RISCVTargetLowering::getPICJumpTableRelocBase(SDValue Table,
+                                                      SelectionDAG &DAG) const {
+  if (!Subtarget.hasFunctionRelativeJumpTables())
+    return TargetLowering::getPICJumpTableRelocBase(Table, DAG);
+  return DAG.getGlobalAddress(&DAG.getMachineFunction().getFunction(),
+                              SDLoc(Table), Table.getValueType());
+}
+
+const MCExpr *RISCVTargetLowering::getPICJumpTableRelocBaseExpr(
+    const MachineFunction *MF, unsigned JTI, MCContext &Ctx) const {
+  if (!Subtarget.hasFunctionRelativeJumpTables())
+    return TargetLowering::getPICJumpTableRelocBaseExpr(MF, JTI, Ctx);
+  return MCSymbolRefExpr::create(
+      getTargetMachine().getSymbol(&MF->getFunction()), Ctx);
+}
+
 unsigned RISCVTargetLowering::getJumpTableEncoding() const {
+  if (Subtarget.hasFunctionRelativeJumpTables())
+    return MachineJumpTableInfo::EK_LabelDifference32;
   // If we are using the small code model, we can reduce size of jump table
   // entry to 4 bytes.
   if (Subtarget.is64Bit() && !isPositionIndependent() &&

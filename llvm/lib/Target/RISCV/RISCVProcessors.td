@@ -791,13 +791,16 @@ def TENSTORRENT_ASCALON_XG : RISCVProcessorModel<"tt-ascalon-xg",
 // so atomics which are not a single load, store or AMO are errors.
 // The encoding space for C is used by Tensix instructions. GCC does not list
 // Zihintpause, but allows its builtin, which firmware uses.
+// Kernels are linked for one address and then run anywhere, while their data
+// stays where it is. The host patches the code, but no pointers in the data.
 defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureStdExtZicsr,
                                FeatureStdExtZihintpause,
                                FeatureStdExtM,
                                FeatureForcedAtomics,
                                FeatureNoAtomicLibcalls,
-                               FeatureTrapWithEBreak];
+                               FeatureTrapWithEBreak,
+                               FeatureFunctionRelativeJumpTables];
 
 // Kernels have to share a small memory with each other and the data they work on.
 defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,

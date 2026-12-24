@@ -1252,7 +1252,10 @@ bool RISCVLegalizerInfo::legalizeBRJT(MachineInstr &MI,
     unsigned LoadOpc =
         STI.is64Bit() ? TargetOpcode::G_SEXTLOAD : TargetOpcode::G_LOAD;
     auto Load = MIRBuilder.buildLoadInstr(LoadOpc, IndexTy, Addr, *MMO);
-    TargetReg = MIRBuilder.buildPtrAdd(PtrTy, PtrReg, Load).getReg(0);
+    Register BaseReg = PtrReg;
+    if (STI.hasFunctionRelativeJumpTables())
+      BaseReg = MIRBuilder.buildGlobalValue(PtrTy, &MF.getFunction()).getReg(0);
+    TargetReg = MIRBuilder.buildPtrAdd(PtrTy, BaseReg, Load).getReg(0);
     break;
   }
   case MachineJumpTableInfo::EK_Custom32: {
