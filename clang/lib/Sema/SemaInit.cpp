@@ -4507,7 +4507,7 @@ static OverloadingResult ResolveConstructorOverload(
     DeclContext::lookup_result Ctors, OverloadCandidateSet::iterator &Best,
     bool CopyInitializing, bool AllowExplicit, bool OnlyListConstructors,
     bool IsListInit, bool RequireActualConstructor,
-    bool SecondStepOfCopyInit = false) {
+    bool SecondStepOfCopyInit = false, bool OnlyStandardConversions = false) {
   CandidateSet.clear(OverloadCandidateSet::CSK_InitByConstructor);
   CandidateSet.setDestAS(DestType.getQualifiers().getAddressSpace());
 
@@ -4531,7 +4531,7 @@ static OverloadingResult ResolveConstructorOverload(
     //     is to X or reference to (possibly cv-qualified X),
     //   user-defined conversion sequences are not considered.
     bool SuppressUserConversions =
-        SecondStepOfCopyInit ||
+        SecondStepOfCopyInit || OnlyStandardConversions ||
         (IsListInit && Args.size() == 1 && isa<InitListExpr>(Args[0]) &&
          hasCopyOrMoveCtorParam(S.Context, Info));
 
@@ -4759,10 +4759,24 @@ static void TryConstructorInitialization(Sema &S,
   //     elements of the initializer list.
   if (Result == OR_No_Viable_Function) {
     AsInitializerList = false;
-    Result = ResolveConstructorOverload(
-        S, Kind.getLocation(), UnwrappedArgs, CandidateSet, DestType, Ctors,
-        Best, CopyInitialization, AllowExplicit,
-        /*OnlyListConstructors=*/false, IsListInit, RequireActualConstructor);
+
+    // A constructor that needs a user-defined conversion is never better than a
+    // copy or move constructor that doesn't. So if the source has the same
+    // type, try without these first. That avoids instantiating the classes of
+    // other parameters, which could be incomplete here ([temp.inst]p9).
+    if (!IsListInit && UnwrappedArgs.size() == 1 &&
+        S.Context.hasSameUnqualifiedType(UnwrappedArgs[0]->getType(), DestType))
+      Result = ResolveConstructorOverload(
+          S, Kind.getLocation(), UnwrappedArgs, CandidateSet, DestType, Ctors,
+          Best, CopyInitialization, AllowExplicit,
+          /*OnlyListConstructors=*/false, IsListInit,
+          /*RequireActualConstructor=*/true, /*SecondStepOfCopyInit=*/false,
+          /*OnlyStandardConversions=*/true);
+    if (Result == OR_No_Viable_Function)
+      Result = ResolveConstructorOverload(
+          S, Kind.getLocation(), UnwrappedArgs, CandidateSet, DestType, Ctors,
+          Best, CopyInitialization, AllowExplicit,
+          /*OnlyListConstructors=*/false, IsListInit, RequireActualConstructor);
   }
   if (Result) {
     Sequence.SetOverloadFailure(
