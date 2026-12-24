@@ -6283,6 +6283,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       CmdArgs.push_back("-Werror=frame-larger-than");
   }
 
+  Args.addOptOutFlag(CmdArgs, options::OPT_ftree_loop_distribute_patterns,
+                     options::OPT_fno_tree_loop_distribute_patterns);
+
   Args.addOptOutFlag(CmdArgs, options::OPT_fjump_tables,
                      options::OPT_fno_jump_tables);
   Args.addOptInFlag(CmdArgs, options::OPT_fprofile_sample_accurate,

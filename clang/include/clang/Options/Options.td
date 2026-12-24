@@ -8033,6 +8033,10 @@ defm tls_model : BooleanFFlag<"tls-model">, Group<clang_ignored_f_Group>;
 defm tracer : BooleanFFlag<"tracer">, Group<clang_ignored_gcc_optimization_f_Group>;
 def : Joined<["-"], "fdump-rtl-">, Group<clang_ignored_f_Group>;
 def : Joined<["-"], "fdump-tree-">, Group<clang_ignored_f_Group>;
+defm tree_loop_distribute_patterns : BoolFOption<"tree-loop-distribute-patterns",
+  CodeGenOpts<"NoLoopIdiomCalls">, DefaultFalse,
+  NegFlag<SetTrue, [], [ClangOption, CC1Option], "Don't turn loops into calls of functions such as memcpy">,
+  PosFlag<SetFalse, [], [ClangOption], "Allow turning loops into calls of functions such as memcpy">>;
 defm tree_dce : BooleanFFlag<"tree-dce">, Group<clang_ignored_gcc_optimization_f_Group>;
 defm tree_salias : BooleanFFlag<"tree-salias">, Group<clang_ignored_f_Group>;
 defm tree_ter : BooleanFFlag<"tree-ter">, Group<clang_ignored_gcc_optimization_f_Group>;

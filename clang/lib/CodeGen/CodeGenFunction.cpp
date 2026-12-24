@@ -351,6 +351,14 @@ static void EmitIfUsed(CodeGenFunction &CGF, llvm::BasicBlock *BB) {
 }
 
 void CodeGenFunction::FinishFunction(SourceLocation EndLoc) {
+  if (CGM.getCodeGenOpts().NoLoopIdiomCalls) {
+    // Passes that turn loops into calls only do so if the library function is
+    // available, in link time optimization too. These come last, as they would
+    // stop calls in the source from becoming intrinsics.
+    for (const char *Builtin : {"memcpy", "memmove", "memset", "strlen"})
+      CurFn->addFnAttr((Twine("no-builtin-") + Builtin).str());
+  }
+
   assert(BreakContinueStack.empty() &&
          "mismatched push/pop in break/continue stack!");
   assert(LifetimeExtendedCleanupStack.empty() &&
