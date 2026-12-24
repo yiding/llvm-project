@@ -12,13 +12,17 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineScheduler.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/MC/MCInst.h"
 
 using namespace llvm;
+using namespace llvm::RISCVSFPU;
 
 namespace {
 struct SFPUPseudoInfo {
@@ -453,6 +457,98 @@ void RISCVSFPU::checkRegisterMarkers(const MachineFunction &MF) {
       }
     }
   }
+}
+
+bool RISCVSFPU::parseInlineAsm(
+    StringRef Asm, function_ref<std::optional<int64_t>(unsigned)> GetOperand,
+    SmallVectorImpl<uint32_t> &Words) {
+  while (!Asm.empty()) {
+    StringRef Line;
+    std::tie(Line, Asm) = Asm.split('\n');
+    Line = Line.split('#').first;
+    while (!Line.empty()) {
+      StringRef Statement;
+      std::tie(Statement, Line) = Line.split(';');
+      Statement = Statement.trim();
+      if (Statement.empty())
+        continue;
+      auto [Mnemonic, Argument] = Statement.split(' ');
+      Mnemonic = Mnemonic.split('\t').first;
+      Argument = Statement.drop_front(Mnemonic.size()).trim();
+
+      if (Mnemonic == "sfpnop" && Argument.empty()) {
+        Words.push_back(uint32_t(OP_SFPNOP) << 24);
+        continue;
+      }
+      if (Mnemonic == ".ttinsn") {
+        std::optional<int64_t> Value;
+        int64_t Number;
+        if (!Argument.getAsInteger(0, Number)) {
+          Value = Number;
+        } else if (Argument.consume_front("$")) {
+          // Also accept ${0:c}, where the modifier has no effect on a constant.
+          if (Argument.consume_front("{") && Argument.consume_back("}"))
+            Argument = Argument.split(':').first;
+          unsigned Index;
+          if (!Argument.getAsInteger(10, Index))
+            Value = GetOperand(Index);
+        }
+        if (!Value)
+          return false;
+        Words.push_back(static_cast<uint32_t>(*Value));
+        continue;
+      }
+      if (Mnemonic.starts_with("csr") || Mnemonic.starts_with("fence"))
+        continue;
+      const bool PushesNothing =
+          StringSwitch<bool>(Mnemonic)
+              .Cases({"nop", "li", "lui", "la", "mv", "ebreak"}, true)
+              .Cases({"add", "addi", "sub", "and", "andi"}, true)
+              .Cases({"or", "ori", "xor", "xori", "not", "neg"}, true)
+              .Cases({"sll", "slli", "srl", "srli", "sra", "srai"}, true)
+              .Cases({"lw", "lh", "lhu", "lb", "lbu"}, true)
+              .Default(false);
+      if (!PushesNothing)
+        return false;
+    }
+  }
+  return true;
+}
+
+bool RISCVSFPU::parseInlineAsm(const MachineInstr &MI,
+                               SmallVectorImpl<uint32_t> &Words) {
+  // Return the value of the constant operand Index.
+  auto GetOperand = [&](unsigned Index) -> std::optional<int64_t> {
+    for (unsigned I = InlineAsm::MIOp_FirstOperand, E = MI.getNumOperands();
+         I < E && MI.getOperand(I).isImm(); --Index) {
+      const InlineAsm::Flag Flag(MI.getOperand(I).getImm());
+      if (Index == 0) {
+        if (Flag.isImmKind() && MI.getOperand(I + 1).isImm())
+          return MI.getOperand(I + 1).getImm();
+        break;
+      }
+      I += 1 + Flag.getNumOperandRegisters();
+    }
+    return std::nullopt;
+  };
+  return parseInlineAsm(
+      MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName(), GetOperand,
+      Words);
+}
+
+RISCVSFPU::StoreTarget RISCVSFPU::getStoreTarget(const Value *Ptr,
+                                                 uint32_t InstrBufAddress) {
+  // C++ code can use the address of the buffer directly, or a symbol for it.
+  const Value *Base = getUnderlyingObject(Ptr);
+  if (const auto *Op = dyn_cast<Operator>(Base);
+      Op && Op->getOpcode() == Instruction::IntToPtr)
+    if (const auto *Address = dyn_cast<ConstantInt>(Op->getOperand(0)))
+      return Address->getZExtValue() == InstrBufAddress ? StoreTarget::InstrBuf
+                                                        : StoreTarget::Other;
+  if (isa<GlobalVariable>(Base))
+    return Base->getName() == "__instrn_buffer" ? StoreTarget::InstrBuf
+                                                : StoreTarget::Other;
+  return isa<AllocaInst>(Base) ? StoreTarget::Other : StoreTarget::Unknown;
 }
 
 /// Whether MI could be an SFPU instruction that we don't know, which is written

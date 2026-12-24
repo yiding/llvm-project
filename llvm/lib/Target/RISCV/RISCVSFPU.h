@@ -15,6 +15,7 @@
 #define LLVM_LIB_TARGET_RISCV_RISCVSFPU_H
 
 #include "RISCVSubtarget.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/ValueTypes.h"
 
@@ -60,6 +61,67 @@ Register getConstantReg(uint32_t Value);
 /// Compute the constant that an sfploadi of Imm with the modifier Mod writes to
 /// all bits. Return false if it isn't known or not all bits are written.
 bool getLoadImmValue(unsigned Mod, uint16_t Imm, uint32_t &Value);
+
+/// The upper eight bits of an instruction word.
+enum TensixOpcode : uint8_t {
+  OP_MOP = 0x01,
+  OP_REPLAY = 0x04,
+  OP_SFPLOAD = 0x70, // The first of the SFPU.
+  OP_SFPLOADI = 0x71,
+  OP_SFPSTORE = 0x72,
+  OP_SFPLUT = 0x73,
+  OP_SFPMULI = 0x74,
+  OP_SFPADDI = 0x75,
+  OP_SFPDIVP2 = 0x76,
+  OP_SFPEXEXP = 0x77,
+  OP_SFPEXMAN = 0x78,
+  OP_SFPIADD = 0x79,
+  OP_SFPSHFT = 0x7a,
+  OP_SFPSETCC = 0x7b,
+  OP_SFPMOV = 0x7c,
+  OP_SFPABS = 0x7d,
+  OP_SFPAND = 0x7e,
+  OP_SFPOR = 0x7f,
+  OP_SFPNOT = 0x80,
+  OP_SFPLZ = 0x81,
+  OP_SFPSETEXP = 0x82,
+  OP_SFPSETMAN = 0x83,
+  OP_SFPMAD = 0x84,
+  OP_SFPADD = 0x85,
+  OP_SFPMUL = 0x86,
+  OP_SFPPUSHC = 0x87,
+  OP_SFPPOPC = 0x88,
+  OP_SFPSETSGN = 0x89,
+  OP_SFPENCC = 0x8a,
+  OP_SFPCOMPC = 0x8b,
+  OP_SFPTRANSP = 0x8c,
+  OP_SFPXOR = 0x8d,
+  OP_SFPSTOCHRND = 0x8e,
+  OP_SFPNOP = 0x8f,
+  OP_SFPCAST = 0x90,
+  OP_SFPCONFIG = 0x91,
+  OP_SFPSWAP = 0x92,
+  OP_SFPLOADMACRO = 0x93,
+  OP_SFPSHFT2 = 0x94,
+  OP_SFPLUTFP32 = 0x95,
+  OP_SFPLE = 0x96,
+  OP_SFPGT = 0x97,
+  OP_SFPMUL24 = 0x98,
+  OP_SFPARECIP = 0x99, // The last one on Blackhole.
+};
+
+/// Find out what an inline assembly statement pushes to the coprocessor. This
+/// understands .ttinsn with a number or a constant operand, and common
+/// instructions that push nothing. Return false for anything else. GetOperand
+/// returns the value of a constant operand.
+bool parseInlineAsm(StringRef Asm,
+                    function_ref<std::optional<int64_t>(unsigned)> GetOperand,
+                    SmallVectorImpl<uint32_t> &Words);
+bool parseInlineAsm(const MachineInstr &MI, SmallVectorImpl<uint32_t> &Words);
+
+/// Where a volatile store to an address goes.
+enum class StoreTarget { InstrBuf, Other, Unknown };
+StoreTarget getStoreTarget(const Value *Ptr, uint32_t InstrBufAddress);
 
 /// Replace the intrinsics that read and write registers by name by values that
 /// are fixed to these registers where that matters.

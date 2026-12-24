@@ -52,18 +52,16 @@
 #include "RISCVSFPU.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Statistic.h"
-#include "llvm/ADT/StringSwitch.h"
-#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/IR/DiagnosticInfo.h"
-#include "llvm/IR/Operator.h"
 #include "llvm/MC/MCCodeEmitter.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Endian.h"
 
 using namespace llvm;
+using namespace llvm::RISCVSFPU;
 
 #define DEBUG_TYPE "riscv-sfpu-hazards"
 
@@ -71,54 +69,6 @@ STATISTIC(NumNops, "Number of sfpnop inserted");
 STATISTIC(NumSwapped, "Number of instructions with swapped inputs");
 
 namespace {
-// The upper eight bits of an instruction word.
-enum TensixOpcode : uint8_t {
-  OP_MOP = 0x01,
-  OP_REPLAY = 0x04,
-  OP_SFPLOAD = 0x70, // The first of the SFPU.
-  OP_SFPLOADI = 0x71,
-  OP_SFPSTORE = 0x72,
-  OP_SFPLUT = 0x73,
-  OP_SFPMULI = 0x74,
-  OP_SFPADDI = 0x75,
-  OP_SFPDIVP2 = 0x76,
-  OP_SFPEXEXP = 0x77,
-  OP_SFPEXMAN = 0x78,
-  OP_SFPIADD = 0x79,
-  OP_SFPSHFT = 0x7a,
-  OP_SFPSETCC = 0x7b,
-  OP_SFPMOV = 0x7c,
-  OP_SFPABS = 0x7d,
-  OP_SFPAND = 0x7e,
-  OP_SFPOR = 0x7f,
-  OP_SFPNOT = 0x80,
-  OP_SFPLZ = 0x81,
-  OP_SFPSETEXP = 0x82,
-  OP_SFPSETMAN = 0x83,
-  OP_SFPMAD = 0x84,
-  OP_SFPADD = 0x85,
-  OP_SFPMUL = 0x86,
-  OP_SFPPUSHC = 0x87,
-  OP_SFPPOPC = 0x88,
-  OP_SFPSETSGN = 0x89,
-  OP_SFPENCC = 0x8a,
-  OP_SFPCOMPC = 0x8b,
-  OP_SFPTRANSP = 0x8c,
-  OP_SFPXOR = 0x8d,
-  OP_SFPSTOCHRND = 0x8e,
-  OP_SFPNOP = 0x8f,
-  OP_SFPCAST = 0x90,
-  OP_SFPCONFIG = 0x91,
-  OP_SFPSWAP = 0x92,
-  OP_SFPLOADMACRO = 0x93,
-  OP_SFPSHFT2 = 0x94,
-  OP_SFPLUTFP32 = 0x95,
-  OP_SFPLE = 0x96,
-  OP_SFPGT = 0x97,
-  OP_SFPMUL24 = 0x98,
-  OP_SFPARECIP = 0x99, // The last one on Blackhole.
-};
-
 /// State of the SFPU, apart from its registers, that sfpconfig changes and that
 /// the next instruction doesn't reliably see.
 enum SFPUConfig : uint8_t {
@@ -730,82 +680,16 @@ RISCVSFPUHazards::getWord(const MachineInstr &MI) const {
   return Word;
 }
 
-/// Find out what the inline assembly MI pushes. This understands .ttinsn with a
-/// number or a constant operand, and common instructions that push nothing.
+/// Find out what the inline assembly MI pushes.
 void RISCVSFPUHazards::getInlineAsm(const MachineInstr &MI,
                                     SmallVectorImpl<Push> &Out) const {
-  const size_t OldSize = Out.size();
-  auto GiveUp = [&] {
-    Out.truncate(OldSize);
+  SmallVector<uint32_t, 4> Words;
+  if (!RISCVSFPU::parseInlineAsm(MI, Words)) {
     Out.push_back({std::nullopt, /*IsSequence=*/true, /*IsUsers=*/true});
-  };
-
-  // Return the value of the constant operand Index.
-  auto GetOperand = [&](unsigned Index) -> std::optional<int64_t> {
-    for (unsigned I = InlineAsm::MIOp_FirstOperand, E = MI.getNumOperands();
-         I < E && MI.getOperand(I).isImm(); --Index) {
-      const InlineAsm::Flag Flag(MI.getOperand(I).getImm());
-      if (Index == 0) {
-        if (Flag.isImmKind() && MI.getOperand(I + 1).isImm())
-          return MI.getOperand(I + 1).getImm();
-        break;
-      }
-      I += 1 + Flag.getNumOperandRegisters();
-    }
-    return std::nullopt;
-  };
-
-  StringRef Rest = MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName();
-  while (!Rest.empty()) {
-    StringRef Line;
-    std::tie(Line, Rest) = Rest.split('\n');
-    Line = Line.split('#').first;
-    while (!Line.empty()) {
-      StringRef Statement;
-      std::tie(Statement, Line) = Line.split(';');
-      Statement = Statement.trim();
-      if (Statement.empty())
-        continue;
-      auto [Mnemonic, Argument] = Statement.split(' ');
-      Mnemonic = Mnemonic.split('\t').first;
-      Argument = Statement.drop_front(Mnemonic.size()).trim();
-
-      if (Mnemonic == "sfpnop" && Argument.empty()) {
-        Out.push_back({TensixWord{uint32_t(OP_SFPNOP) << 24}, false, true});
-        continue;
-      }
-      if (Mnemonic == ".ttinsn") {
-        std::optional<int64_t> Value;
-        int64_t Number;
-        if (!Argument.getAsInteger(0, Number)) {
-          Value = Number;
-        } else if (Argument.consume_front("$")) {
-          // Also accept ${0:c}, where the modifier has no effect on a constant.
-          if (Argument.consume_front("{") && Argument.consume_back("}"))
-            Argument = Argument.split(':').first;
-          unsigned Index;
-          if (!Argument.getAsInteger(10, Index))
-            Value = GetOperand(Index);
-        }
-        if (!Value)
-          return GiveUp();
-        Out.push_back({TensixWord{static_cast<uint32_t>(*Value)}, false, true});
-        continue;
-      }
-      if (Mnemonic.starts_with("csr") || Mnemonic.starts_with("fence"))
-        continue;
-      const bool PushesNothing =
-          StringSwitch<bool>(Mnemonic)
-              .Cases({"nop", "li", "lui", "la", "mv", "ebreak"}, true)
-              .Cases({"add", "addi", "sub", "and", "andi"}, true)
-              .Cases({"or", "ori", "xor", "xori", "not", "neg"}, true)
-              .Cases({"sll", "slli", "srl", "srli", "sra", "srai"}, true)
-              .Cases({"lw", "lh", "lhu", "lb", "lbu"}, true)
-              .Default(false);
-      if (!PushesNothing)
-        return GiveUp();
-    }
+    return;
   }
+  for (uint32_t Word : Words)
+    Out.push_back({TensixWord{Word}, /*IsSequence=*/false, /*IsUsers=*/true});
 }
 
 /// Whether MI stores a word that isn't known to the instruction buffer.
@@ -819,15 +703,10 @@ bool RISCVSFPUHazards::isStoreToCoprocessor(const MachineInstr &MI) const {
   return any_of(MI.memoperands(), [&](const MachineMemOperand *MMO) {
     if (MMO->getFlags() & MOTensixPush)
       return true;
-    if (!MMO->isVolatile() || !MMO->getValue())
-      return false;
-    // C++ code can also use the address of the buffer directly.
-    const Value *Base = getUnderlyingObject(MMO->getValue());
-    if (const auto *Op = dyn_cast<Operator>(Base);
-        Op && Op->getOpcode() == Instruction::IntToPtr)
-      if (const auto *Address = dyn_cast<ConstantInt>(Op->getOperand(0)))
-        return Address->getZExtValue() == STI->getTensixInstrBufAddress();
-    return isa<GlobalVariable>(Base) && Base->getName() == "__instrn_buffer";
+    return MMO->isVolatile() && MMO->getValue() &&
+           RISCVSFPU::getStoreTarget(MMO->getValue(),
+                                     STI->getTensixInstrBufAddress()) ==
+               RISCVSFPU::StoreTarget::InstrBuf;
   });
 }
 
@@ -836,7 +715,7 @@ void RISCVSFPUHazards::getPushes(const MachineInstr &MI,
                                  SmallVectorImpl<Push> &Out) const {
   if (MI.isInlineAsm())
     return getInlineAsm(MI, Out);
-  if (MI.isMetaInstruction())
+  if (MI.isMetaInstruction() || MI.getOpcode() == TargetOpcode::INIT_UNDEF)
     return;
   if (MI.getOpcode() == RISCV::TT_TTINSN) {
     const auto Bits = static_cast<uint32_t>(MI.getOperand(0).getImm());
