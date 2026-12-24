@@ -15,19 +15,23 @@
 #define LLVM_LIB_TARGET_RISCV_RISCVSFPU_H
 
 #include "RISCVSubtarget.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/ValueTypes.h"
 #include "llvm/Support/KnownBits.h"
 
 namespace llvm {
 
+class BasicBlock;
 class CallBase;
 class Function;
 class Instruction;
 class IntrinsicInst;
 class MCCodeEmitter;
 class MCInst;
+class Module;
 class ScheduleDAGMutation;
 class SDLoc;
 class SDNode;
@@ -244,6 +248,139 @@ StoreTarget getStoreTarget(const Value *Ptr, uint32_t InstrBufAddress);
 /// Return what is known about an instruction word that is pushed.
 KnownBits getKnownWord(const Value *V, const DataLayout &DL);
 
+/// The same for a call of inline assembly.
+bool parseInlineAsm(const CallBase &CB, uint32_t InstrBufAddress,
+                    SmallVectorImpl<uint32_t> &Words);
+
+/// Whether the compiler can make calls to the function Name by itself, for
+/// example memcpy. These don't use the coprocessor.
+bool isRuntimeFunction(StringRef Name);
+
+/// Whether one of the instructions in the configuration of the MOP expander can
+/// be in the Size bytes at Ptr. By default, that is the whole configuration.
+bool isMopConfig(const Value *Ptr, const DataLayout &DL, uint64_t Size = 36);
+
+/// What an instruction in IR pushes to the coprocessor.
+struct PushedWord {
+  enum KindTy {
+    Nothing,
+    /// One instruction word.
+    Word,
+    /// The same, or nothing.
+    MaybeWord,
+    /// Any number of SFPU instructions.
+    Operation,
+    /// What another function pushes.
+    Call,
+    /// Any number of unknown instructions.
+    Anything,
+  };
+  KindTy Kind = Nothing;
+  /// What is known about the word.
+  KnownBits Known = KnownBits(32);
+};
+PushedWord getPushedWord(const Instruction &I, uint32_t InstrBufAddress);
+
+constexpr unsigned NumReplaySlots = 32;
+
+/// What an instruction word does with L0 to L7, with a bit for each.
+struct RegisterUse {
+  /// It can be an SFPU instruction.
+  bool MayAccess = false;
+  /// It is not known which registers it uses. Reads has those that it could
+  /// read.
+  bool IsUnknown = false;
+  uint8_t Reads = 0;
+  /// Registers that it can change.
+  uint8_t Writes = 0;
+  /// Registers whose old value doesn't matter if all lanes are enabled.
+  uint8_t Overwrites = 0;
+  /// Registers of which only the lower or upper 16 bits are replaced. They are
+  /// also in Reads.
+  uint8_t OverwritesLow = 0;
+  uint8_t OverwritesHigh = 0;
+  /// It is an sfploadmacro, and L7 can say where the results of a template are.
+  bool HasIndirectResult = false;
+  /// Registers in Reads in which such a result could be.
+  uint8_t ReadsResults = 0;
+};
+
+/// Return this for a word of which only the bits in Known are known.
+RegisterUse getRegisterUse(uint32_t Word, uint32_t Known);
+
+/// What mops, ttreplays and calls in a module can do, if this is known.
+class ProgramWords {
+  const Module &M;
+  const uint32_t InstrBufAddress;
+  bool IsWholeProgram = false;
+  bool CanMopUseSFPU = false;
+  bool CanMopRecord = false;
+  /// Whether words with 12 or more in the VD field can be executed. Normally
+  /// the SFPU stores them as a template for sfploadmacro instead.
+  bool CanExecuteTemplates = true;
+  /// The registers that these templates name.
+  uint8_t TemplateRegs = 0;
+  /// Whether L7 has the number of the register for the result of one of them.
+  bool HasIndirectTemplate = false;
+  /// The slots of the replay buffer in which SFPU instructions can be.
+  uint32_t SFPUSlots = 0;
+  /// Functions that push an SFPU instruction or record, or call one that does.
+  SmallPtrSet<const Function *, 8> UsesSFPU, Records;
+
+  void visitMopConfig(const Value *V, uint32_t &PlayedSlots);
+  void visitTemplate(const KnownBits &Word);
+  void visitConfig(const KnownBits &Dest, const KnownBits &Mod,
+                   const KnownBits &Imm, bool &SetsLaneConfig);
+  void visit(const BasicBlock &BB, uint32_t &PlayedSlots, bool &SetsLaneConfig);
+
+public:
+  ProgramWords(const Module &M, uint32_t InstrBufAddress);
+
+  /// Whether all of the program is in this module. It begins at _start then.
+  bool isWholeProgram() const { return IsWholeProgram; }
+  /// Whether a word can execute an SFPU instruction.
+  bool canUseSFPU(const KnownBits &Word) const;
+  bool canCallUseSFPU(const CallBase &CB) const;
+  bool canCallRecord(const CallBase &CB) const;
+  bool canMopRecord() const { return CanMopRecord; }
+  /// The same as RISCVSFPU::getRegisterUse, but with what is known about the
+  /// instructions that sfploadmacro schedules, and none for a template.
+  RegisterUse getRegisterUse(const KnownBits &Word) const;
+  /// Whether something can use the SFPU after F has returned.
+  bool isSFPUUsedAfter(const Function &F) const;
+};
+
+/// The instructions that ttreplays in a function record and execute.
+struct ReplayedWords {
+  /// Instructions that are recorded and not executed at the same time.
+  SmallPtrSet<const Instruction *, 32> Recorded;
+  /// Instructions for which that isn't known, because the length of what the
+  /// compiler makes before them isn't known yet.
+  SmallPtrSet<const Instruction *, 32> MaybeRecorded;
+  /// The ttreplays that begin a recording, and whether the lane flags are the
+  /// same after it.
+  DenseMap<const Instruction *, bool> Recordings;
+  /// What is known about the words that a ttreplay executes, if this includes
+  /// at least which instructions they are.
+  DenseMap<const Instruction *, SmallVector<KnownBits, 0>> Played;
+  /// The registers with a name that a ttreplay can read, if this is known.
+  /// This is also possible if it executes operations of which the instructions
+  /// don't exist yet: they have only what readlreg gets in the recording.
+  DenseMap<const Instruction *, uint8_t> PlayedReads;
+  /// Any instruction could be recorded.
+  bool HasUnknownRecording = false;
+
+  /// Whether I has no effect until something is played: it is only recorded,
+  /// or a ttreplay before such instructions. If it isn't known where the
+  /// recording ends, it only counts if this doesn't matter for the lane flags.
+  bool isOnlyRecorded(const Instruction &I) const {
+    return Recorded.contains(&I) || Recordings.lookup(&I);
+  }
+
+  ReplayedWords(const Function &F, const ProgramWords &Program,
+                uint32_t InstrBufAddress);
+};
+
 /// Replace Call, a llvm.riscv.tt.sfp.builtin or sfp.builtin.void, by the
 /// intrinsics that do what the builtin in SFPI does. Return the new value, or
 /// anything but null for a builtin without a result. The new instructions are
@@ -321,20 +458,6 @@ void addLaneFlagOperands(MachineFunction &MF);
 /// other place where its register is live. Its use of SFPCC is marked as undef
 /// if that is known in a function where the lane flags matter.
 bool isLoadableAnywhere(const MachineInstr &MI);
-
-/// What an instruction word does with L0 to L7, with a bit for each.
-struct RegisterUse {
-  /// It can be an SFPU instruction.
-  bool MayAccess = false;
-  /// It is not known which registers it uses.
-  bool IsUnknown = false;
-  uint8_t Reads = 0;
-  /// Registers whose old value doesn't matter if all lanes are enabled.
-  uint8_t Overwrites = 0;
-};
-
-/// Return this for a word of which only the bits in Known are known.
-RegisterUse getRegisterUse(uint32_t Word, uint32_t Known);
 
 /// Find the instructions before which all lanes are enabled.
 void findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,

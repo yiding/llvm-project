@@ -184,7 +184,6 @@ class ReplaySlots {
   void findWords(const Constant *C);
   void findWords(const Instruction &I);
   void findStoredBytes(const Function &F);
-  bool isMopConfig(const Value *Ptr, uint64_t Size = 36) const;
   void visitMopConfig(const Instruction &I, const Value *V);
   void visitAsm(const CallBase &CB, FunctionInfo &Info, unsigned &NumOpen);
   void visitCall(const CallBase &CB, FunctionInfo &Info, unsigned &NumOpen);
@@ -238,24 +237,6 @@ PreservedAnalyses RISCVReplaySlotsPass::run(Module &M,
   // Only attributes that nothing else uses are changed.
   ReplaySlots(M, *TM).run();
   return PreservedAnalyses::all();
-}
-
-/// Whether CB calls a function that is known not to use the coprocessor: one
-/// that the compiler makes calls to by itself.
-static bool isRuntimeFunction(const CallBase &CB) {
-  const Function *Callee = CB.getCalledFunction();
-  if (!Callee)
-    return false;
-  StringRef Name = Callee->getName();
-  if (is_contained({"memcpy", "memmove", "memset", "memcmp", "bcmp"}, Name))
-    return true;
-  // Arithmetic like __mulsi3 and __floatsisf.
-  if (!Name.consume_front("__") ||
-      !all_of(Name, [](char C) { return isLower(C) || isDigit(C); }))
-    return false;
-  Name = Name.rtrim("23");
-  return Name.ends_with("si") || Name.ends_with("di") || Name.ends_with("sf") ||
-         Name.ends_with("df");
 }
 
 /// A word is pushed of which Known is known. NumOpen is how many of the next
@@ -410,28 +391,6 @@ void ReplaySlots::findStoredBytes(const Function &F) {
   }
 }
 
-/// Whether one of the instructions in the configuration of the MOP expander can
-/// be in the Size bytes at Ptr. By default, that is the whole configuration.
-bool ReplaySlots::isMopConfig(const Value *Ptr, uint64_t Size) const {
-  // The first two words are the numbers of iterations.
-  constexpr uint32_t Config = 0xffb80000, Begin = 8, End = 36;
-  const Value *Object = getUnderlyingObject(Ptr);
-  const auto *Op = dyn_cast<Operator>(Object);
-  if (!Op || Op->getOpcode() != Instruction::IntToPtr)
-    return false;
-  const auto *C = dyn_cast<ConstantInt>(Op->getOperand(0));
-  if (!C)
-    return false;
-  int64_t Offset = 0;
-  const uint32_t Address = C->getZExtValue() - Config;
-  if (GetPointerBaseWithConstantOffset(Ptr, Offset, M.getDataLayout()) !=
-      Object)
-    // The offset isn't constant.
-    return Address < End;
-  const uint32_t At = Address + static_cast<uint32_t>(Offset);
-  return At < End && At + Size > Begin;
-}
-
 /// V is stored to the configuration of the MOP expander. If it is or could be
 /// a ttreplay, findWords has already seen the slots, unless nothing is known
 /// about V.
@@ -467,33 +426,8 @@ void ReplaySlots::visitMopConfig(const Instruction &I, const Value *V) {
 
 void ReplaySlots::visitAsm(const CallBase &CB, FunctionInfo &Info,
                            unsigned &NumOpen) {
-  const auto *Asm = cast<InlineAsm>(CB.getCalledOperand());
-  const InlineAsm::ConstraintInfoVector Constraints = Asm->ParseConstraints();
-  // Return the argument for an input operand.
-  auto GetArg = [&](unsigned Index) -> const Value * {
-    unsigned Arg = 0;
-    for (const InlineAsm::ConstraintInfo &C : Constraints) {
-      if (C.Type == InlineAsm::isClobber || C.Type == InlineAsm::isLabel)
-        break;
-      const bool HasArg = C.Type == InlineAsm::isInput || C.isIndirect;
-      if (Index-- == 0)
-        return HasArg && !C.isIndirect ? CB.getArgOperand(Arg) : nullptr;
-      Arg += HasArg;
-    }
-    return nullptr;
-  };
-  auto GetOperand = [&](unsigned Index) -> std::optional<int64_t> {
-    const auto *C = dyn_cast_or_null<ConstantInt>(GetArg(Index));
-    return C ? std::optional(C->getSExtValue()) : std::nullopt;
-  };
-  auto IsOtherAddress = [&](unsigned Index) {
-    const Value *Ptr = GetArg(Index);
-    return Ptr && Ptr->getType()->isPointerTy() &&
-           getStoreTarget(Ptr, InstrBufAddress) == StoreTarget::Other &&
-           !isMopConfig(Ptr);
-  };
   SmallVector<uint32_t, 4> Words;
-  if (!parseInlineAsm(Asm->getAsmString(), GetOperand, IsOtherAddress, Words))
+  if (!parseInlineAsm(CB, InstrBufAddress, Words))
     return setUnknown(CB, "this inline assembly isn't understood");
   for (uint32_t Word : Words)
     visitWord(CB, KnownBits::makeConstant(APInt(32, Word)), Info, NumOpen);
@@ -504,7 +438,9 @@ void ReplaySlots::visitCall(const CallBase &CB, FunctionInfo &Info,
   if (CB.isInlineAsm())
     return visitAsm(CB, Info, NumOpen);
 
-  if (isa<IntrinsicInst>(CB) || isRuntimeFunction(CB)) {
+  if (isa<IntrinsicInst>(CB) ||
+      (CB.getCalledFunction() &&
+       isRuntimeFunction(CB.getCalledFunction()->getName()))) {
     if (CB.getIntrinsicID() == Intrinsic::riscv_tt_push)
       return visitWord(CB, getKnownWord(CB.getArgOperand(0), M.getDataLayout()),
                        Info, NumOpen);
@@ -514,7 +450,8 @@ void ReplaySlots::visitCall(const CallBase &CB, FunctionInfo &Info,
       Info.HasPush = true;
     // For example, memcpy or a vector store.
     if (!CB.onlyReadsMemory() && any_of(CB.args(), [&](const Value *Arg) {
-          return Arg->getType()->isPointerTy() && isMopConfig(Arg);
+          return Arg->getType()->isPointerTy() &&
+                 isMopConfig(Arg, M.getDataLayout());
         }))
       setUnknown(CB, "this could put any instruction into a mop");
     if (!CB.onlyReadsMemory() && any_of(CB.args(), [&](const Value *Arg) {
@@ -532,7 +469,8 @@ void ReplaySlots::visitCall(const CallBase &CB, FunctionInfo &Info,
     return setUnknown(CB, "the address of the instruction buffer is passed to "
                           "a function");
   if (any_of(CB.args(), [&](const Value *Arg) {
-        return Arg->getType()->isPointerTy() && isMopConfig(Arg);
+        return Arg->getType()->isPointerTy() &&
+               isMopConfig(Arg, M.getDataLayout());
       }))
     return setUnknown(CB, "the address of the configuration of mops is passed "
                           "to a function");
@@ -572,9 +510,9 @@ void ReplaySlots::visit(const Instruction &I, FunctionInfo &Info,
   if (V->getType()->isPointerTy() &&
       getStoreTarget(V, InstrBufAddress) == StoreTarget::InstrBuf)
     return setUnknown(I, "the address of the instruction buffer is stored");
-  if (V->getType()->isPointerTy() && isMopConfig(V))
+  if (V->getType()->isPointerTy() && isMopConfig(V, M.getDataLayout()))
     return setUnknown(I, "the address of the configuration of mops is stored");
-  if (isMopConfig(Store->getPointerOperand(),
+  if (isMopConfig(Store->getPointerOperand(), M.getDataLayout(),
                   M.getDataLayout().getTypeStoreSize(V->getType())))
     return visitMopConfig(I, V);
   // This could be the instruction buffer after all.

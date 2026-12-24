@@ -328,41 +328,116 @@ RISCVSFPU::RegisterUse RISCVSFPU::getRegisterUse(uint32_t Word,
                                                  uint32_t Known) {
   RegisterUse Unknown;
   Unknown.MayAccess = Unknown.IsUnknown = true;
-  Unknown.Reads = 0xff;
+  Unknown.Reads = Unknown.Writes = 0xff;
   if ((Known >> 24) != 0xff)
     return Unknown;
   const TensixWord W = {Word};
-  if (W.isExpanded() || W.getOpcode() == OP_SFPLOADMACRO)
+  if (W.isExpanded())
     return Unknown;
+  if (W.getOpcode() == OP_SFPLOADMACRO) {
+    // What it schedules could use any register, but only after the load. Two
+    // modes load half of the register. Bit 2 of the number is bit 0 of the
+    // address, which stays the same unless a counter has an odd value.
+    const unsigned Mod = W.getField(16, 4);
+    if ((Known >> 16) == 0xffff && (Known & 1) && Mod != 14 && Mod != 15)
+      Unknown.Overwrites = 1u << (W.getField(20, 2) | W.getField(0, 1) << 2);
+    return Unknown;
+  }
   if (!W.isSFPU())
     return RegisterUse();
   const bool IsLoad =
       W.getOpcode() == OP_SFPLOAD || W.getOpcode() == OP_SFPLOADI;
-  // The address or immediate of a load doesn't matter.
-  if ((Known | (IsLoad ? 0xffff : 0)) != ~0u)
+  // The address or immediate of a load or store doesn't matter.
+  const bool IsStore = W.getOpcode() == OP_SFPSTORE;
+  if ((Known | (IsLoad || IsStore ? 0xffff : 0)) != ~0u)
     return Unknown;
 
   RegisterUse Use;
   Use.MayAccess = true;
   Use.Reads = getBlackholeEffects(W).Reads;
-  unsigned VD = W.getField(4, 4);
+  Use.Writes = 0xff;
+  unsigned Mod = W.getField(0, 4), VD = W.getField(4, 4);
   switch (W.getOpcode()) {
   default:
+    return Use;
+  case OP_SFPSTORE:
+  case OP_SFPSETCC:
+  case OP_SFPENCC:
+  case OP_SFPPUSHC:
+  case OP_SFPPOPC:
+  case OP_SFPCOMPC:
+  case OP_SFPCONFIG:
+  case OP_SFPNOP:
+    Use.Writes = 0;
     return Use;
   case OP_SFPLOAD:
   case OP_SFPLOADI:
     VD = W.getField(20, 4);
+    Mod = W.getField(16, 4);
     break;
+  case OP_SFPLUT:
+    VD = W.getField(20, 4);
+    Mod = W.getField(16, 4);
+    [[fallthrough]];
+  case OP_SFPMAD:
+  case OP_SFPADD:
+  case OP_SFPMUL:
+  case OP_SFPMUL24:
+  case OP_SFPLUTFP32:
+  case OP_SFPMULI:
+  case OP_SFPADDI:
+    // L7 can have the number of the register instead.
+    if (Mod & 8)
+      return Use;
+    break;
+  case OP_SFPSHFT2:
+    // The first modes move values between L0 to L3.
+    if (Mod < 3) {
+      Use.Writes = 0x0f;
+      return Use;
+    }
+    break;
+  case OP_SFPLE:
+  case OP_SFPGT:
+    // The result can be in the flags only, or a mask in VD.
+    Use.Writes = (Mod & 8) && VD < 8 ? 1u << VD : 0;
+    return Use;
+  case OP_SFPSWAP:
+    // Depending on the configuration, this can swap a second pair of registers
+    // in the upper half.
+    Use.Writes = 0;
+    for (const unsigned R : {VD, W.getField(8, 4)})
+      if (R < 8)
+        Use.Writes |= 1u << R | 1u << (4 + (R & 3));
+    return Use;
+  case OP_SFPDIVP2:
   case OP_SFPEXEXP:
   case OP_SFPEXMAN:
+  case OP_SFPIADD:
+  case OP_SFPSHFT:
   case OP_SFPMOV:
   case OP_SFPABS:
+  case OP_SFPAND:
+  case OP_SFPOR:
+  case OP_SFPXOR:
+  case OP_SFPNOT:
   case OP_SFPLZ:
+  case OP_SFPSETEXP:
+  case OP_SFPSETMAN:
+  case OP_SFPSETSGN:
+  case OP_SFPSTOCHRND:
   case OP_SFPCAST:
+  case OP_SFPARECIP:
     break;
   }
-  if (VD < 8)
-    Use.Overwrites = 1u << VD & ~Use.Reads;
+  const uint8_t Reg = VD < 8 ? 1u << VD : 0;
+  Use.Writes = Reg;
+  Use.Overwrites = Reg & ~Use.Reads;
+  // These modes keep the other half.
+  if (W.getOpcode() == OP_SFPLOADI ? Mod == 8 : Mod == 15 && IsLoad)
+    Use.OverwritesHigh = Reg;
+  else if (W.getOpcode() == OP_SFPLOADI ? Mod == 10 : Mod == 14 && IsLoad)
+    Use.OverwritesLow = Reg;
   return Use;
 }
 
