@@ -15,6 +15,7 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/CodeGen/MachineOptimizationRemarkEmitter.h"
 #include "llvm/Demangle/Demangle.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/Function.h"
@@ -317,6 +318,44 @@ bool BackendDiagnosticConsumer::ResourceLimitDiagHandler(
   return true;
 }
 
+void BackendDiagnosticConsumer::EmitInliningNotes(
+    const llvm::DiagnosticInfoWithLocationBase &D) const {
+  if (!SM || !D.isLocationAvailable())
+    return;
+  for (const llvm::DILocation *Call = D.getLocation().getInlinedAt(); Call;
+       Call = Call->getInlinedAt()) {
+    const llvm::DiagnosticLocation CallLoc{llvm::DebugLoc(Call)};
+    SourceLocation Loc;
+    if (auto FE = getSourceFile(CallLoc.getFile(), {CallLoc.getRelativePath(),
+                                                    CallLoc.getAbsolutePath()});
+        FE && Call->getLine())
+      Loc = SM->translateFileLineCol(*FE, Call->getLine(),
+                                     std::max(Call->getColumn(), 1u));
+    const llvm::DISubprogram *SP = Call->getScope()->getSubprogram();
+    if (Loc.isInvalid() || !SP)
+      continue;
+    StringRef Name = SP->getLinkageName();
+    Diags.Report(Loc, diag::note_fe_backend_inlined)
+        << llvm::demangle(Name.empty() ? SP->getName() : Name);
+  }
+}
+
+void BackendDiagnosticConsumer::RegAllocFailureDiagHandler(
+    const llvm::DiagnosticInfoRegAllocFailure &D) {
+  StringRef Filename;
+  unsigned Line, Column;
+  bool BadDebugInfo = false;
+  FullSourceLoc Loc =
+      getBestLocationFromDebugLoc(D, BadDebugInfo, Filename, Line, Column);
+  Diags.Report(Loc, D.getSeverity() == llvm::DS_Error
+                        ? diag::err_fe_backend_unsupported
+                        : diag::warn_fe_backend_unsupported)
+      << (Twine(D.getMsgStr()) + " in function '" +
+          llvm::demangle(D.getFunction().getName()) + "'")
+             .str();
+  EmitInliningNotes(D);
+}
+
 void BackendDiagnosticConsumer::UnsupportedDiagHandler(
     const llvm::DiagnosticInfoUnsupported &D) {
   // We only support warnings or errors.
@@ -352,6 +391,7 @@ void BackendDiagnosticConsumer::UnsupportedDiagHandler(
     // case of #line directives.
     Diags.Report(Loc, diag::note_fe_backend_invalid_loc)
         << Filename << Line << Column;
+  EmitInliningNotes(D);
 }
 
 void BackendDiagnosticConsumer::UnsupportedTargetIntrinsicDiagHandler(
@@ -632,6 +672,13 @@ void BackendDiagnosticConsumer::handleDiagnostics(const DiagnosticInfo &DI) {
     // handler.
     OptimizationFailureHandler(cast<DiagnosticInfoOptimizationFailure>(DI));
     return;
+  case llvm::DK_RegAllocFailure:
+    if (SM) {
+      RegAllocFailureDiagHandler(cast<DiagnosticInfoRegAllocFailure>(DI));
+      return;
+    }
+    ComputeDiagID(Severity, backend_plugin, DiagID);
+    break;
   case llvm::DK_Unsupported:
     UnsupportedDiagHandler(cast<DiagnosticInfoUnsupported>(DI));
     return;

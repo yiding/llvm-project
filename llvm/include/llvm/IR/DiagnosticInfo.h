@@ -330,6 +330,7 @@ class DiagnosticLocation {
   DIFile *File = nullptr;
   unsigned Line = 0;
   unsigned Column = 0;
+  const DILocation *InlinedAt = nullptr;
 
 public:
   DiagnosticLocation() = default;
@@ -344,6 +345,8 @@ public:
   LLVM_ABI StringRef getRelativePath() const;
   unsigned getLine() const { return Line; }
   unsigned getColumn() const { return Column; }
+  /// Return the call that was inlined, if this location is in its callee.
+  const DILocation *getInlinedAt() const { return InlinedAt; }
 };
 
 /// Common features for diagnostics with an associated location.

@@ -154,6 +154,7 @@ DiagnosticLocation::DiagnosticLocation(const DebugLoc &DL) {
   File = DL->getFile();
   Line = DL->getLine();
   Column = DL->getColumn();
+  InlinedAt = DL->getInlinedAt();
 }
 
 DiagnosticLocation::DiagnosticLocation(const DISubprogram *SP) {

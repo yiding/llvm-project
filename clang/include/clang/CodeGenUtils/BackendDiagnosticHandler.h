@@ -39,6 +39,7 @@ class DiagnosticInfoInlineAsm;
 class DiagnosticInfoMisExpect;
 class DiagnosticInfoOptimizationBase;
 class DiagnosticInfoOptimizationFailure;
+class DiagnosticInfoRegAllocFailure;
 class DiagnosticInfoResourceLimit;
 class DiagnosticInfoSrcMgr;
 class DiagnosticInfoStackSize;
@@ -129,6 +130,10 @@ private:
   bool ResourceLimitDiagHandler(const llvm::DiagnosticInfoResourceLimit &D);
   /// Specialized handler for unsupported backend feature diagnostic.
   void UnsupportedDiagHandler(const llvm::DiagnosticInfoUnsupported &D);
+  /// Specialized handler for failed register allocation.
+  void RegAllocFailureDiagHandler(const llvm::DiagnosticInfoRegAllocFailure &D);
+  /// Emit notes for the calls that were inlined around the location of D.
+  void EmitInliningNotes(const llvm::DiagnosticInfoWithLocationBase &D) const;
   /// Specialized handler for unsupported target intrinsic diagnostic.
   void UnsupportedTargetIntrinsicDiagHandler(
       const llvm::DiagnosticInfoUnsupportedTargetIntrinsic &D);
