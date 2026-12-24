@@ -426,9 +426,23 @@ body: |
     ; CHECK-NEXT:  SFPNOP
     ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg1, 0, 4
 
+    ; This mode also reads L1 to L3, but late enough, except where VC is one of
+    ; them. The hardware doesn't see any of these reads, so with an indirect
+    ; destination, L5 still needs one.
     $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
     $lreg5 = SFPSHFT2 $lreg5, 0, 2
     ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg5, 0, 2
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    $lreg5 = SFPSHFT2 $lreg1, 0, 2
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  SFPNOP
+    ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg1, 0, 2
+
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
+    $lreg5 = SFPSHFT2 $lreg5, 0, 2
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
     ; CHECK-NEXT:  SFPNOP
     ; CHECK-NEXT:  $lreg5 = SFPSHFT2 $lreg5, 0, 2
 
@@ -596,13 +610,12 @@ body: |
     ; CHECK-NEXT:  SFPCOMPC
     ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
     ; CHECK-NEXT:  $lreg5 = SFPIADD $lreg5, $lreg6, 0, 4
-    ; It isn't documented whether it sees that L7 is read.
+    ; It also sees that L7 is read. That isn't documented, but was measured.
     SFPCOMPC
     $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
     $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
     ; CHECK-NEXT:  SFPCOMPC
     ; CHECK-NEXT:  $lreg7 = SFPMAD $lreg2, $lreg3, $lreg4, 0
-    ; CHECK-NEXT:  SFPNOP
     ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 8
 
     SFPCOMPC
@@ -1186,12 +1199,19 @@ body: |
     ; CHECK-NEXT:  $x10 = ADDI $x10, 1
     ; CHECK-NEXT:  SFPNOP
     ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
-    ; The documentation doesn't promise that those for other units do (ttincrwc).
+    ; Those for other units do, like ttincrwc. Each takes a cycle.
     $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
     TT_TTINSN 939524096
     $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
     ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
     ; CHECK-NEXT:  TT_TTINSN 939524096
+    ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; But not ttmopcfg, which doesn't get that far.
+    $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    TT_TTINSN 50331649
+    $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
+    ; CHECK-NEXT:  $lreg1 = SFPMAD $lreg2, $lreg3, $lreg4, 0
+    ; CHECK-NEXT:  TT_TTINSN 50331649
     ; CHECK-NEXT:  SFPNOP
     ; CHECK-NEXT:  $lreg1 = SFPSETEXP $lreg1, $lreg2, 0, 0
 

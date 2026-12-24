@@ -101,6 +101,7 @@ const SFPUCCIntrinsicInfo *lookupSFPUCCIntrinsicByAllLanes(unsigned AllLanes);
 enum TensixOpcode : uint8_t {
   OP_MOP = 0x01,
   OP_NOP = 0x02,
+  OP_MOP_CFG = 0x03,
   OP_REPLAY = 0x04,
   OP_SETRWC = 0x37,
   OP_INCRWC = 0x38,

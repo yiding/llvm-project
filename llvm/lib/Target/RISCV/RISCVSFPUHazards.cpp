@@ -17,12 +17,14 @@
 // llvm.riscv.tt.push, and .ttinsn in inline assembly. The rules for a word are
 // in getBlackholeEffects. They are from "Instruction scheduling" in
 // https://github.com/tenstorrent/tt-isa-documentation/tree/main/TensixTile/TensixCoprocessor
+// and, where that leaves something open, from measurements on a card.
 //
 // What is between two SFPU instructions:
 //  - RISC-V instructions are no gap, as the coprocessor has its own queue.
-//  - Instructions for other units of the coprocessor don't count as one either.
-//    They should take a cycle, but the documentation only promises that an
-//    unrelated SFPU instruction or sfpnop is enough.
+//  - Instructions for other units of the coprocessor are one, as each thread
+//    issues at most one instruction per cycle. That was measured, as the
+//    documentation only promises it for other SFPU instructions. mop, mop_cfg
+//    and replay are used up before that, so they are no gap.
 //
 // Not everything is known. "The user's" below are all instructions that the
 // compiler was told to push as they are, and all that it can't see:
@@ -84,6 +86,8 @@ struct SFPUEffects {
   /// that are not really read.
   uint8_t Reads = 0;
   uint8_t SeenReads = 0;
+  /// Registers that are only read later, so that a late write is early enough.
+  uint8_t LateReads = 0;
   /// Registers that are written in the second cycle, and those for which the
   /// hardware stalls the next instruction if it sees that they are read.
   uint8_t LateWrites = 0;
@@ -133,11 +137,9 @@ static SFPUEffects getBlackholeEffects(TensixWord W) {
   // L7 if the modifier has bit 3 set.
   auto WriteLate = [&] {
     E.LateWrites = E.SeenWrites = Mod & 8 ? All : Reg(VD);
-    // SFPMAD.md doesn't say whether the hardware sees this read of L7. It is
-    // not in the list of those that are missed, but the page only describes how
-    // the bit changes the registers that count as written.
+    // SFPMAD.md doesn't say so, but this read of L7 is always right.
     if (Mod & 8)
-      ReadMissed(Reg(7));
+      Read(Reg(7));
   };
 
   switch (Opcode) {
@@ -269,7 +271,9 @@ static SFPUEffects getBlackholeEffects(TensixWord W) {
       Read(Reg(0) | Reg(1) | Reg(2) | Reg(3));
       break;
     case 2:
-      ReadMissed(Reg(1) | Reg(2) | Reg(3) | Reg(VC));
+      // The hardware sees none of these reads, but only that of VC is early.
+      ReadMissed(Reg(VC));
+      E.LateReads = Reg(1) | Reg(2) | Reg(3);
       break;
     case 3:
     case 4:
@@ -354,7 +358,8 @@ RISCVSFPU::RegisterUse RISCVSFPU::getRegisterUse(uint32_t Word,
 
   RegisterUse Use;
   Use.MayAccess = true;
-  Use.Reads = getBlackholeEffects(W).Reads;
+  const SFPUEffects E = getBlackholeEffects(W);
+  Use.Reads = E.Reads | E.LateReads;
   Use.Writes = 0xff;
   unsigned Mod = W.getField(0, 4), VD = W.getField(4, 4);
   switch (W.getOpcode()) {
@@ -451,7 +456,7 @@ struct Previous {
   /// It could be any instruction. This is always the user's.
   bool IsUnknown = false;
   bool IsUsers = false;
-  /// There was an instruction for another unit in between.
+  /// There was something in between that is not known to be a gap.
   bool IsOtherBetween = false;
 
   bool operator==(const Previous &O) const {
@@ -630,7 +635,7 @@ Action State::getAction(const Push &P, bool CanInsertBefore) const {
         !CanInsertBefore;
     if (!ChangesMeaning)
       return Action::Insert;
-    // The other instruction should be a gap, so this isn't worth a warning.
+    // That is most likely a gap, so this isn't worth a warning.
     if (!Before.IsOtherBetween)
       Result = Action::Warn;
   }
@@ -704,9 +709,19 @@ void State::advance(const Push &P) {
     return;
   }
 
-  Prev.setOtherBetween();
+  // Any other instruction takes a cycle of its own in what is executed now, or
+  // in the recording. If it isn't known which of the two it goes to, what was
+  // before can still be right before the next one.
+  const bool IsKnownStream = MinRecorded > 0 || MaxRecorded == 0;
+  const bool IsGap = W.getOpcode() != OP_MOP && W.getOpcode() != OP_MOP_CFG &&
+                     W.getOpcode() != OP_REPLAY;
+  if (IsGap && IsKnownStream)
+    Prev.clear();
+  else
+    Prev.setOtherBetween();
   if (W.getOpcode() == OP_MOP) {
     // This expands to unknown instructions, which can also be recorded.
+    // Assume that they don't begin a recording that they don't end.
     Prev.insertUnknown();
     forgetRecording();
     if (MaxRecorded > 0)
