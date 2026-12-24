@@ -570,6 +570,20 @@ void Sema::Initialize() {
 #include "clang/Basic/RISCVVTypes.def"
   }
 
+  // One, two, four and eight registers of the Tensix SFPU, for the builtins.
+  if (Context.getTargetInfo().getTriple().isRISCV32() &&
+      Context.getTargetInfo().hasFeature("xtttensixbh")) {
+    auto AddTensixVector = [&](StringRef Name, unsigned NumRegs) {
+      addImplicitTypedef(Name, Context.getVectorType(Context.UnsignedIntTy,
+                                                     32 * NumRegs,
+                                                     VectorKind::Generic));
+    };
+    AddTensixVector("__xtt_vector", 1);
+    AddTensixVector("__xtt_vector2", 2);
+    AddTensixVector("__xtt_vector4", 4);
+    AddTensixVector("__xtt_vector8", 8);
+  }
+
   if (Context.getTargetInfo().getTriple().isWasm() &&
       Context.getTargetInfo().hasFeature("reference-types")) {
 #define WASM_TYPE(Name, Id, SingletonId)                                       \

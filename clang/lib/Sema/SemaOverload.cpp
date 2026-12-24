@@ -11052,6 +11052,36 @@ bool clang::isBetterOverloadCandidate(
           isa<CXXConstructorDecl>(Cand2.Function))
     return isa<CXXConstructorDecl>(Cand1.Function);
 
+  // Without -pedantic, GCC prefers a constructor for the type of the argument
+  // to a conversion function that the argument's class has inherited.
+  // Tenstorrent's SFPI relies on that: it has conversion functions which are
+  // deleted, but constructors for classes derived from the ones with these
+  // functions.
+  if (S.Context.getTargetInfo().hasFeature("xtttensixbh") && NumArgs == 1 &&
+      Cand1.Function && Cand2.Function) {
+    auto IsInheritedAndDeleted = [&](const OverloadCandidate &Conv,
+                                     const OverloadCandidate &Ctor) {
+      if (!isa<CXXConversionDecl>(Conv.Function) || !Conv.Function->isDeleted())
+        return false;
+      const auto *CD = dyn_cast<CXXConstructorDecl>(Ctor.Function);
+      const CXXRecordDecl *Class = CD && CD->getNumParams()
+                                       ? CD->getParamDecl(0)
+                                             ->getType()
+                                             .getNonReferenceType()
+                                             ->getAsCXXRecordDecl()
+                                       : nullptr;
+      const auto *ConvClass =
+          cast<CXXRecordDecl>(Conv.Function->getDeclContext());
+      return Class &&
+             Class->getCanonicalDecl() != ConvClass->getCanonicalDecl() &&
+             Class->hasDefinition() && Class->isDerivedFrom(ConvClass);
+    };
+    if (IsInheritedAndDeleted(Cand2, Cand1))
+      return true;
+    if (IsInheritedAndDeleted(Cand1, Cand2))
+      return false;
+  }
+
   if (Cand1.StrictPackMatch != Cand2.StrictPackMatch)
     return Cand2.StrictPackMatch;
 

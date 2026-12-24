@@ -9043,6 +9043,15 @@ public:
 
   bool handleCallExpr(const CallExpr *E, APValue &Result,
                      const LValue *ResultSlot) {
+    // Tenstorrent's SFPI has constexpr functions that push an instruction. The
+    // vendor GCC only rejects them when they are used in a constant expression.
+    if (unsigned BuiltinID = E->getBuiltinCallee();
+        Info.checkingPotentialConstantExpression() &&
+        Info.Ctx.BuiltinInfo.isTSBuiltin(BuiltinID) &&
+        StringRef(Info.Ctx.BuiltinInfo.getName(BuiltinID))
+            .starts_with("__builtin_rvtt_"))
+      return false;
+
     CallScopeRAII CallScope(Info);
 
     const Expr *Callee = E->getCallee()->IgnoreParens();

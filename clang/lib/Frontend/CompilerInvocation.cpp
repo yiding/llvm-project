@@ -2332,6 +2332,12 @@ bool CompilerInvocation::ParseCodeGenArgs(CodeGenOptions &Opts, ArgList &Args,
   if (!Opts.StackUsageFile.empty())
     NeedLocTracking = true;
 
+  // Whether SFPU code of Tenstorrent's Tensix can be compiled is only known in
+  // the backend, for example because values can't be spilled.
+  if (llvm::is_contained(Args.getAllArgValues(OPT_target_feature),
+                         "+xtttensixbh"))
+    NeedLocTracking = true;
+
   // If the user requested a flag that requires source locations available in
   // the backend, make sure that the backend tracks source location information.
   if (NeedLocTracking &&

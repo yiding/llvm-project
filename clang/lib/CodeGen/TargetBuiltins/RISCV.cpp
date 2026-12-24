@@ -1076,11 +1076,11 @@ Value *CodeGenFunction::EmitRISCVCpuIs(StringRef CPUStr) {
   return Result;
 }
 
-// Emit a builtin which pushes an instruction to the Tensix coprocessor. The
+// Emit a builtin for the Tensix coprocessor. Most push an instruction. The
 // instruction buffer argument is not used, because it can only be this core's
 // own (or null), which is where llvm.riscv.tt.push always pushes to.
 static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
-                              ArrayRef<Value *> Ops) {
+                              llvm::Type *ResTy, ArrayRef<Value *> Ops) {
   CGBuilderTy &Builder = CGF.Builder;
   // Put the low Width bits of V at bit Shift of the instruction word.
   auto Field = [&](Value *V, unsigned Width, unsigned Shift) {
@@ -1090,8 +1090,26 @@ static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
 
   Value *Word;
   switch (BuiltinID) {
-  default:
-    llvm_unreachable("unexpected builtin ID");
+  default: {
+    // An SFPU operation. LLVM selects the intrinsic, when the modifiers have
+    // become constants.
+    std::string Name = CGF.getContext().BuiltinInfo.getName(BuiltinID);
+    SmallVector<Value *, 10> Args = {llvm::MetadataAsValue::get(
+        CGF.getLLVMContext(),
+        llvm::MDString::get(CGF.getLLVMContext(), StringRef(Name).substr(strlen(
+                                                      "__builtin_rvtt_"))))};
+    Args.append(Ops.begin(), Ops.end());
+    if (ResTy->isVoidTy())
+      return Builder.CreateIntrinsic(Intrinsic::riscv_tt_sfp_builtin_void, {},
+                                     Args);
+    return Builder.CreateIntrinsic(Intrinsic::riscv_tt_sfp_builtin, ResTy,
+                                   Args);
+  }
+  case clang::RISCV::BI__builtin_rvtt_lreg_pressure:
+    // How many registers should stay free. We need no such hint.
+    return Builder.getInt32(0);
+  case clang::RISCV::BI__builtin_rvtt_sfpnovalue:
+    return llvm::PoisonValue::get(ResTy);
   case clang::RISCV::BI__builtin_rvtt_synth_opcode:
     // The vendor GCC returns the operand-independent bits of the instruction
     // pushed by the builtin with the same ID, plus the second argument. That
@@ -1178,6 +1196,13 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
   unsigned SegInstSEW = 8;
   // This is used by XSfmm.
   unsigned TWiden = 0;
+
+  // XTTTensix<arch>
+  if (StringRef(getContext().BuiltinInfo.getName(BuiltinID))
+          .starts_with("__builtin_rvtt_"))
+    return emitRVTTBuiltin(*this, BuiltinID,
+                           E->getType()->isVoidType() ? VoidTy : ResultType,
+                           Ops);
 
   // Required for overloaded intrinsics.
   llvm::SmallVector<llvm::Type *, 2> IntrinsicTypes;
@@ -2622,13 +2647,6 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
   case RISCV::BI__builtin_riscv_grevi_32:
     ID = Intrinsic::riscv_tt_grevi;
     break;
-
-  // XTTTensix<arch>
-  case RISCV::BI__builtin_rvtt_ttinsn:
-  case RISCV::BI__builtin_rvtt_ttreplay:
-  case RISCV::BI__builtin_rvtt_ttincrwc:
-  case RISCV::BI__builtin_rvtt_synth_opcode:
-    return emitRVTTBuiltin(*this, BuiltinID, Ops);
 
   // Zk builtins
 
