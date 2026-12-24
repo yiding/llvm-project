@@ -1261,27 +1261,27 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
   Actions.ActOnLambdaExpressionAfterIntroducer(Intro, getCurScope());
 
   ParsedAttributes Attributes(AttrFactory);
-  if (getLangOpts().CUDA) {
-    // In CUDA code, GNU attributes are allowed to appear immediately after the
-    // "[...]", even if there is no "(...)" before the lambda body.
-    //
-    // Note that we support __noinline__ as a keyword in this mode and thus
-    // it has to be separately handled.
-    while (true) {
-      if (Tok.is(tok::kw___noinline__)) {
-        IdentifierInfo *AttrName = Tok.getIdentifierInfo();
-        SourceLocation AttrNameLoc = ConsumeToken();
-        Attributes.addNew(AttrName, AttrNameLoc, AttributeScopeInfo(),
-                          /*ArgsUnion=*/nullptr,
-                          /*numArgs=*/0, tok::kw___noinline__);
-      } else if (Tok.is(tok::kw___attribute))
-        ParseGNUAttributes(Attributes, /*LatePArsedAttrList=*/nullptr, &D);
-      else
-        break;
-    }
-
-    D.takeAttributesAppending(Attributes);
+  // Like GCC, allow GNU attributes immediately after the "[...]". CUDA code
+  // uses this even if there is no "(...)" before the lambda body.
+  //
+  // Note that we support __noinline__ as a keyword in CUDA code and thus it has
+  // to be separately handled.
+  const SourceLocation GNUAttrLoc =
+      Tok.is(tok::kw___attribute) ? Tok.getLocation() : SourceLocation();
+  while (true) {
+    if (getLangOpts().CUDA && Tok.is(tok::kw___noinline__)) {
+      IdentifierInfo *AttrName = Tok.getIdentifierInfo();
+      SourceLocation AttrNameLoc = ConsumeToken();
+      Attributes.addNew(AttrName, AttrNameLoc, AttributeScopeInfo(),
+                        /*ArgsUnion=*/nullptr,
+                        /*numArgs=*/0, tok::kw___noinline__);
+    } else if (Tok.is(tok::kw___attribute))
+      ParseGNUAttributes(Attributes, /*LatePArsedAttrList=*/nullptr, &D);
+    else
+      break;
   }
+
+  D.takeAttributesAppending(Attributes);
 
   MultiParseScope TemplateParamScope(*this);
   if (Tok.is(tok::less)) {
@@ -1382,6 +1382,10 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
     // this.
     Diag(Tok, diag::ext_lambda_missing_parens)
         << FixItHint::CreateInsertion(Tok.getLocation(), "() ");
+  } else if (GNUAttrLoc.isValid() && !HasParentheses &&
+             !getLangOpts().CPlusPlus23 && !getLangOpts().CUDA) {
+    Diag(GNUAttrLoc, diag::ext_lambda_missing_parens)
+        << FixItHint::CreateInsertion(GNUAttrLoc, "() ");
   }
 
   if (HasParentheses || HasSpecifiers) {
