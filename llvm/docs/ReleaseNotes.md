@@ -498,6 +498,8 @@ Makes programs 10x faster by doing Special New Thing.
 * Atomic operations which need compare-and-swap are errors for `tt-bh` and
   `tt-bh-tensix`, which have no correct way to implement it. The new
   `no-atomic-libcalls` feature controls this.
+* Added the `tt-fix-ebreak` feature, on by default for `tt-bh` and
+  `tt-bh-tensix`, which puts nops after `ebreak`, so that a debugger can resume.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

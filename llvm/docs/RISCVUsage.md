@@ -781,6 +781,22 @@ the errors back into the usual calls with the `-no-atomic-libcalls` feature.
 AMOs only work on L1 memory. On a core's local data memory, which holds the stack
 and normally global variables, the core hangs. The compiler does not check this.
 
+## `ebreak` on Tenstorrent Baby Cores
+
+`ebreak` pauses a baby core for a debugger. On Wormhole and Blackhole, a hardware
+bug makes it [unsafe to resume](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md#resuming-execution)
+if there are loads among the next instructions. With the `tt-fix-ebreak` feature,
+which `tt-bh` and `tt-bh-tensix` have by default, the compiler puts eight `nop`
+after
+
+- `llvm.debugtrap` (`__builtin_debugtrap`)
+- inline assembly whose last instruction is `ebreak`
+
+but not after `llvm.trap` (`__builtin_trap`), from which nothing resumes, or after
+an `ebreak` with further instructions in the same inline assembly. Use
+`-tt-fix-ebreak` to save the code size if nothing ever resumes. This corresponds
+to `-mtt-fix-whbhebreak` in Tenstorrent's GCC.
+
 ## Calling Intrinsics as External Functions
 
 Compilers for other languages usually bring their own version of LLVM. If that

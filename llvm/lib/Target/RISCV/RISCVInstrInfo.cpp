@@ -2280,6 +2280,28 @@ RISCVInstrInfo::optimizeSelect(MachineInstr &MI,
   return NewMI;
 }
 
+bool RISCVInstrInfo::needsNopsAfterInlineAsm(const MachineInstr &MI) const {
+  assert(MI.isInlineAsm() && "Expected inline assembly");
+  if (!STI.hasTTFixEBreak())
+    return false;
+  // Only the last statement matters. After any other ebreak, the user has
+  // already chosen what comes next.
+  StringRef Last;
+  StringRef Rest = MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName();
+  while (!Rest.empty()) {
+    StringRef Line;
+    std::tie(Line, Rest) = Rest.split('\n');
+    Line = Line.split('#').first.split("//").first;
+    while (!Line.empty()) {
+      StringRef Statement;
+      std::tie(Statement, Line) = Line.split(';');
+      if (Statement = Statement.trim(); !Statement.empty())
+        Last = Statement;
+    }
+  }
+  return Last.equals_insensitive("ebreak");
+}
+
 unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   if (MI.isMetaInstruction())
     return 0;
@@ -2289,8 +2311,11 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   if (Opcode == TargetOpcode::INLINEASM ||
       Opcode == TargetOpcode::INLINEASM_BR) {
     const MachineFunction &MF = *MI.getParent()->getParent();
-    return getInlineAsmLength(MI.getOperand(0).getSymbolName(),
-                              MF.getTarget().getMCAsmInfo());
+    unsigned Length = getInlineAsmLength(MI.getOperand(0).getSymbolName(),
+                                         MF.getTarget().getMCAsmInfo());
+    if (needsNopsAfterInlineAsm(MI))
+      Length += 4 * RISCV::NumNopsAfterTTEBreak;
+    return Length;
   }
 
   if (requiresNTLHint(MI)) {

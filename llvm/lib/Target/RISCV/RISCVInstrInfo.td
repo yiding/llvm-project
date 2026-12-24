@@ -2438,7 +2438,15 @@ def : Pat<(trap), (EBREAK)>;
 
 // We lower `debugtrap` to `ebreak`, as this will get the attention of the
 // debugger if possible.
+let Predicates = [NoTTFixEBreak] in
 def : Pat<(debugtrap), (EBREAK)>;
+
+// An ebreak and eight nops. There is no such thing for `trap`, as execution
+// doesn't resume after it. ebreak in inline assembly is handled in
+// RISCVAsmPrinter::emitInlineAsmEnd.
+let Predicates = [HasTTFixEBreak], hasSideEffects = 1, mayLoad = 0,
+    mayStore = 0, Size = 36 in
+def PseudoTTEBREAK : Pseudo<(outs), (ins), [(debugtrap)]>, Sched<[]>;
 
 let Predicates = [IsRV64], Uses = [X5],
     Defs = [X1, X6, X7, X28, X29, X30, X31], Size = 8 in

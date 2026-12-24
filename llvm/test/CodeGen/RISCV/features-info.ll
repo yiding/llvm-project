@@ -229,6 +229,7 @@
 ; CHECK-NEXT:   svvptc                           - 'Svvptc' (Obviating Memory-Management Instructions after Marking PTEs Valid).
 ; CHECK-NEXT:   tagged-globals                   - Use an instruction sequence for taking the address of a global that allows a memory tag in the upper address bits.
 ; CHECK-NEXT:   trap-with-ebreak                 - Lower traps to ebreak, for cores where illegal instructions do not trap.
+; CHECK-NEXT:   tt-fix-ebreak                        - Put eight nops after ebreak, so that a debugger can resume Tenstorrent Wormhole and Blackhole cores.
 ; CHECK-NEXT:   unaligned-scalar-mem             - Has reasonably performant unaligned scalar loads and stores.
 ; CHECK-NEXT:   unaligned-vector-mem             - Has reasonably performant unaligned vector loads and stores.
 ; CHECK-NEXT:   use-postra-scheduler             - Schedule again after register allocation.

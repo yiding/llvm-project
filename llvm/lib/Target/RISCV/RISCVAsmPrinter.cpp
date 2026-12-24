@@ -126,10 +126,15 @@ public:
   void emitFunctionEntryLabel() override;
   bool emitTargetFeaturePush(const MCSubtargetInfo &STI) override;
   void emitTargetFeaturePop(const MCSubtargetInfo &STI, bool DidPush) override;
+  void emitInlineAsmEnd(const MCSubtargetInfo &StartInfo,
+                        const MCSubtargetInfo *EndInfo,
+                        const MachineInstr *MI) override;
 
   void emitNoteGnuProperty(const Module &M);
 
 private:
+  void emitNopsAfterEBreak();
+
   void emitNTLHint(const MachineInstr *MI);
 
   void emitLpadAlignedCall(const MachineInstr &MI);
@@ -444,6 +449,23 @@ void RISCVAsmPrinter::emitSFPURunTimeImm(const MachineInstr &MI) {
                  MCInstBuilder(RISCV::SW).addReg(Tmp).addReg(Buf).addImm(0));
 }
 
+void RISCVAsmPrinter::emitNopsAfterEBreak() {
+  for (unsigned I = 0; I != RISCV::NumNopsAfterTTEBreak; ++I)
+    EmitToStreamer(*OutStreamer, MCInstBuilder(RISCV::ADDI)
+                                     .addReg(RISCV::X0)
+                                     .addReg(RISCV::X0)
+                                     .addImm(0));
+}
+
+void RISCVAsmPrinter::emitInlineAsmEnd(const MCSubtargetInfo &StartInfo,
+                                       const MCSubtargetInfo *EndInfo,
+                                       const MachineInstr *MI) {
+  AsmPrinter::emitInlineAsmEnd(StartInfo, EndInfo, MI);
+  // There is no MI for assembly at the level of the module.
+  if (MI && STI->getInstrInfo()->needsNopsAfterInlineAsm(*MI))
+    emitNopsAfterEBreak();
+}
+
 void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
   RISCV_MC::verifyInstructionPredicates(MI->getOpcode(), STI->getFeatureBits());
 
@@ -502,6 +524,10 @@ void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
     return;
   case TargetOpcode::PATCHABLE_TAIL_CALL:
     LowerPATCHABLE_TAIL_CALL(MI);
+    return;
+  case RISCV::PseudoTTEBREAK:
+    EmitToStreamer(*OutStreamer, MCInstBuilder(RISCV::EBREAK));
+    emitNopsAfterEBreak();
     return;
   case RISCV::PseudoCALLLpadAlign:
   case RISCV::PseudoCALLIndirectLpadAlign:

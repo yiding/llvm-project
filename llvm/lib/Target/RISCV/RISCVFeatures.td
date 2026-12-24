@@ -2191,6 +2191,16 @@ def FeatureFunctionRelativeJumpTables
                        "Use offsets from the start of the function in jump "
                        "tables, so that code can be moved without its data">;
 
+// A debugger can only resume a paused baby core safely if the Load/Store Unit
+// holds no loads, or one that is about to leave it. See "Resuming execution" in
+// https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md
+def FeatureTTFixEBreak
+    : SubtargetFeature<"tt-fix-ebreak", "HasTTFixEBreak", "true",
+                       "Put eight nops after ebreak, so that a debugger can "
+                       "resume Tenstorrent Wormhole and Blackhole cores">;
+def HasTTFixEBreak : Predicate<"Subtarget->hasTTFixEBreak()">;
+def NoTTFixEBreak : Predicate<"!Subtarget->hasTTFixEBreak()">;
+
 def FeatureTaggedGlobals : SubtargetFeature<"tagged-globals",
     "AllowTaggedGlobals",
     "true", "Use an instruction sequence for taking the address of a global "

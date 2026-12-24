@@ -815,7 +815,8 @@ defvar TTBlackholeFeatures = !listconcat(TTBabyCommonFeatures,
                                           FeatureStdExtZaamo,
                                           FeatureStdExtZba,
                                           FeatureStdExtZbb,
-                                          FeatureVendorXTTZbkb]);
+                                          FeatureVendorXTTZbkb,
+                                          FeatureTTFixEBreak]);
 
 def TENSTORRENT_BH : RISCVProcessorModel<"tt-bh",
                                          TTBlackholeModel,

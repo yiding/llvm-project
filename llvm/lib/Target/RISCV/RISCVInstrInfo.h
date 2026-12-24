@@ -156,6 +156,10 @@ public:
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
 
+  /// Whether MI is inline assembly that ends with an ebreak which needs
+  /// RISCV::NumNopsAfterTTEBreak nops after it.
+  bool needsNopsAfterInlineAsm(const MachineInstr &MI) const;
+
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
                      MachineBasicBlock *&FBB,
                      SmallVectorImpl<MachineOperand> &Cond,
@@ -385,6 +389,10 @@ private:
 };
 
 namespace RISCV {
+
+/// The number of instructions after an ebreak that must not be loads, see
+/// FeatureTTFixEBreak.
+constexpr unsigned NumNopsAfterTTEBreak = 8;
 
 // Returns true if the given MI is an RVV instruction opcode for which we may
 // expect to see a FrameIndex operand.
