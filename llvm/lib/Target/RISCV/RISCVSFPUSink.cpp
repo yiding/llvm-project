@@ -69,6 +69,7 @@ class Sink {
   Instruction *findPlace(Instruction &At, ArrayRef<Instruction *> Defs,
                          Instruction *&Def) const;
   bool visit(Instruction &I);
+  bool replacePhis();
 
 public:
   Sink(Function &F, uint32_t InstrBufAddress)
@@ -96,6 +97,20 @@ static bool isFromNumbers(const Value &V, unsigned MaxDepth = 8) {
   return MaxDepth && canCopy(*I) && all_of(I->operands(), [&](const Use &U) {
            return isFromNumbers(*U, MaxDepth - 1);
          });
+}
+
+/// Whether A and B, which are from numbers, are the same computation. They can
+/// be different instructions.
+static bool isSame(const Value &A, const Value &B) {
+  if (&A == &B)
+    return true;
+  const auto *IA = dyn_cast<Instruction>(&A), *IB = dyn_cast<Instruction>(&B);
+  return IA && IB && canCopy(*IA) && IA->isSameOperationAs(IB) &&
+         IA->hasSameSpecialState(IB) &&
+         all_of(zip_equal(IA->operand_values(), IB->operand_values()),
+                [](const auto &Ops) {
+                  return isSame(*std::get<0>(Ops), *std::get<1>(Ops));
+                });
 }
 
 /// Whether I calls a function that can overwrite all registers.
@@ -263,6 +278,47 @@ bool Sink::visit(Instruction &I) {
   return Defs.size() > 1;
 }
 
+/// Replace phis of values that are computed from the same numbers on all ways
+/// to them. LLVM makes these if it needs the value there for something else.
+bool Sink::replacePhis() {
+  bool Changed = false;
+  for (BasicBlock &BB : F) {
+    if (!DT.isReachableFromEntry(&BB))
+      continue;
+    for (PHINode &Phi : make_early_inc_range(BB.phis())) {
+      if (!isSFPUType(EVT::getEVT(Phi.getType(), /*HandleUnknown=*/true)))
+        continue;
+      auto *Value = dyn_cast<Instruction>(Phi.getIncomingValue(0));
+      if (!Value || !isFromNumbers(*Value) ||
+          !all_of(Phi.incoming_values(),
+                  [&](const Use &U) { return isSame(*Value, *U); }))
+        continue;
+      // Copy what it is computed from, too. The numbers are available on all
+      // ways, and so they are here.
+      Instruction &Place = *BB.getFirstInsertionPt();
+      SmallVector<Instruction *> Worklist;
+      auto Copy = [&](Instruction &I, Instruction &Before) {
+        Instruction *New = I.clone();
+        New->insertBefore(Before.getIterator());
+        if (Recorded.contains(&Place))
+          Recorded.insert(New);
+        Worklist.push_back(New);
+        return New;
+      };
+      Phi.replaceAllUsesWith(Copy(*Value, Place));
+      Phi.eraseFromParent();
+      while (!Worklist.empty()) {
+        Instruction *I = Worklist.pop_back_val();
+        for (Use &U : I->operands())
+          if (auto *Op = dyn_cast<Instruction>(U); Op && canCopy(*Op))
+            U.set(Copy(*Op, *I));
+      }
+      Changed = true;
+    }
+  }
+  return Changed;
+}
+
 bool Sink::run() {
   SmallVector<Instruction *> ToVisit;
   if (none_of(instructions(F), canCopy))
@@ -282,13 +338,13 @@ bool Sink::run() {
   if (Barriers.empty())
     return false;
   DT.updateDFSNumbers();
+  bool Changed = replacePhis();
   findNotEnabled(F, InstrBufAddress, NotEnabled);
   // Users first, so that the operands of what is moved can follow.
   for (BasicBlock *BB : post_order(&F))
     for (Instruction &I : reverse(*BB))
       if (canCopy(I))
         ToVisit.push_back(&I);
-  bool Changed = false;
   for (Instruction *I : ToVisit)
     Changed |= shouldMove(*I) && visit(*I);
   return Changed;

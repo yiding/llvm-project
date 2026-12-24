@@ -348,3 +348,76 @@ define void @record_and_execute() nounwind {
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %n, i32 4, i32 7, i32 0)
   ret void
 }
+
+; The value is needed on both ways for something else, so LLVM has a phi of it.
+define void @phi(i1 %c, i32 %x) nounwind {
+; CHECK-LABEL: phi:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    addi sp, sp, -16
+; CHECK-NEXT:    sw ra, 12(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sw s0, 8(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sw s1, 4(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    andi a0, a0, 1
+; CHECK-NEXT:    slli s1, a1, 16
+; CHECK-NEXT:    srli s0, a1, 16
+; CHECK-NEXT:    beqz a0, .LBB9_2
+; CHECK-NEXT:  # %bb.1: # %then
+; CHECK-NEXT:    srli a0, s1, 16
+; CHECK-NEXT:    lui a1, 1048128
+; CHECK-NEXT:    lui a2, 462880 # sfploadi L0, 0, 2, with immediate a0
+; CHECK-NEXT:    add a2, a2, a0
+; CHECK-NEXT:    sw a2, 0(a1)
+; CHECK-NEXT:    lui a0, 462976 # sfploadi L0, 0, 8, with immediate s0
+; CHECK-NEXT:    add a0, a0, s0
+; CHECK-NEXT:    sw a0, 0(a1)
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    j .LBB9_3
+; CHECK-NEXT:  .LBB9_2: # %else
+; CHECK-NEXT:    srli a0, s1, 16
+; CHECK-NEXT:    lui a1, 1048128
+; CHECK-NEXT:    lui a2, 462880 # sfploadi L0, 0, 2, with immediate a0
+; CHECK-NEXT:    add a2, a2, a0
+; CHECK-NEXT:    sw a2, 0(a1)
+; CHECK-NEXT:    lui a0, 462976 # sfploadi L0, 0, 8, with immediate s0
+; CHECK-NEXT:    add a0, a0, s0
+; CHECK-NEXT:    sw a0, 0(a1)
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:  .LBB9_3: # %end
+; CHECK-NEXT:    call other
+; CHECK-NEXT:    srli s1, s1, 16
+; CHECK-NEXT:    lui a0, 1048128
+; CHECK-NEXT:    lui a1, 462880 # sfploadi L0, 0, 2, with immediate s1
+; CHECK-NEXT:    add a1, a1, s1
+; CHECK-NEXT:    sw a1, 0(a0)
+; CHECK-NEXT:    lui a1, 462976 # sfploadi L0, 0, 8, with immediate s0
+; CHECK-NEXT:    add a1, a1, s0
+; CHECK-NEXT:    sw a1, 0(a0)
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 4, 4, 7
+; CHECK-NEXT:    lw ra, 12(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    lw s0, 8(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    lw s1, 4(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    addi sp, sp, 16
+; CHECK-NEXT:    ret
+entry:
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  br i1 %c, label %then, label %else
+then:
+  %s0 = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 %x)
+  %n0 = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %s0)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %n0, i32 4, i32 7, i32 0)
+  br label %end
+else:
+  %s1 = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 %x)
+  %n1 = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %s1)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %n1, i32 4, i32 7, i32 2)
+  br label %end
+end:
+  %n = phi <32 x i32> [ %n0, %then ], [ %n1, %else ]
+  call void @other()
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %n, i32 4, i32 7, i32 4)
+  ret void
+}
