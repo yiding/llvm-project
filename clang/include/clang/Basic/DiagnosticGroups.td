@@ -850,7 +850,7 @@ def DeprecatedNonPrototype : DiagGroup<"deprecated-non-prototype">;
 def StrictPrototypes : DiagGroup<"strict-prototypes", [DeprecatedNonPrototype]>;
 def : DiagGroup<"init-self">;
 def : DiagGroup<"inline">;
-def : DiagGroup<"invalid-pch">;
+def : DiagGroup<"invalid-pch", [IgnoredGCH]>;
 def GNULabelsAsValue : DiagGroup<"gnu-label-as-value">;
 def GNULineMarker : DiagGroup<"gnu-line-marker">;
 def LiteralRange : DiagGroup<"literal-range">;

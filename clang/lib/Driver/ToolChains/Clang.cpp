@@ -3804,6 +3804,9 @@ static void RenderSSPOptions(const Driver &D, const ToolChain &TC,
         CmdArgs.push_back(Args.MakeArgString(Str));
       }
       A->claim();
+    } else if (Str.starts_with("min-pagesize=")) {
+      // Only a hint for GCC's warnings about small constant addresses.
+      A->claim();
     }
   }
 

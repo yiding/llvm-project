@@ -1456,6 +1456,12 @@ LTOKind ToolChain::getLTOMode(const llvm::opt::ArgList &Args,
 
   if (Mode == LTOK_Unknown) {
     const Arg *A = Args.getLastArg(OptEq);
+    // GCC's -flto=N is the number of jobs at link time. Tenstorrent's kernels
+    // are built with it.
+    if (getTriple().isRISCV() && !IsOffload &&
+        !StringRef(A->getValue()).empty() &&
+        llvm::all_of(StringRef(A->getValue()), llvm::isDigit))
+      return LTOK_Full;
     getDriver().Diag(diag::err_drv_unsupported_option_argument)
         << A->getSpelling() << A->getValue();
     return LTOK_None;

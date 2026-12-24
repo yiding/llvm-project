@@ -3644,6 +3644,7 @@ def foffload_lto : Flag<["-"], "foffload-lto">,
 def fno_offload_lto : Flag<["-"], "fno-offload-lto">,
   Visibility<[ClangOption, CLOption]>, Group<f_Group>,
   HelpText<"Disable LTO mode (default) for offload compilation">;
+def flto_partition_EQ : Joined<["-"], "flto-partition=">, Group<clang_ignored_f_Group>;
 def flto_jobs_EQ : Joined<["-"], "flto-jobs=">,
   Visibility<[ClangOption, CC1Option]>, Group<f_Group>,
   HelpText<"Controls the backend parallelism of -flto=thin (default "
@@ -5989,6 +5990,19 @@ def mno_seses : Flag<["-"], "mno-seses">, Group<m_Group>,
   Visibility<[ClangOption, CLOption]>,
   HelpText<"Disable speculative execution side effect suppression (SESES)">;
 
+// Tuning options of Tenstorrent's GCC. They select optimizations that LLVM
+// either doesn't have or always does.
+foreach Opt = ["optimize-extend", "optimize-hll", "tensix-optimize-cc",
+               "tensix-optimize-combine", "tensix-optimize-dce",
+               "tensix-optimize-replay"] in {
+  def : Flag<["-"], "mtt-"#Opt>, Group<clang_ignored_m_Group>;
+  def : Flag<["-"], "mno-tt-"#Opt>, Group<clang_ignored_m_Group>;
+}
+def : Joined<["-"], "mtt-tensix-replay-buffer-size=">, Group<clang_ignored_m_Group>;
+// FIXME: Forward this one to the backend, once it has the workaround.
+def mtt_fix_whbhebreak : Flag<["-"], "mtt-fix-whbhebreak">, Group<clang_ignored_m_Group>;
+def mno_tt_fix_whbhebreak : Flag<["-"], "mno-tt-fix-whbhebreak">, Group<clang_ignored_m_Group>;
+
 def mrelax : Flag<["-"], "mrelax">, Group<m_Group>,
   HelpText<"Enable linker relaxation">;
 def mno_relax : Flag<["-"], "mno-relax">, Group<m_Group>,
@@ -8013,6 +8027,8 @@ defm strength_reduce :
     BooleanFFlag<"strength-reduce">, Group<clang_ignored_gcc_optimization_f_Group>;
 defm tls_model : BooleanFFlag<"tls-model">, Group<clang_ignored_f_Group>;
 defm tracer : BooleanFFlag<"tracer">, Group<clang_ignored_gcc_optimization_f_Group>;
+def : Joined<["-"], "fdump-rtl-">, Group<clang_ignored_f_Group>;
+def : Joined<["-"], "fdump-tree-">, Group<clang_ignored_f_Group>;
 defm tree_dce : BooleanFFlag<"tree-dce">, Group<clang_ignored_gcc_optimization_f_Group>;
 defm tree_salias : BooleanFFlag<"tree-salias">, Group<clang_ignored_f_Group>;
 defm tree_ter : BooleanFFlag<"tree-ter">, Group<clang_ignored_gcc_optimization_f_Group>;
