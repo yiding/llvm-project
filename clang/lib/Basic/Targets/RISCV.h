@@ -34,6 +34,10 @@ private:
   bool FastScalarUnalignedAccess;
   bool HasExperimental = false;
 
+  /// Whether this is a Tenstorrent baby core. Tenstorrent's toolchain uses the
+  /// integer types of newlib, unlike other users of this target in LLVM.
+  bool isTTBabyCore() const { return CPU == "tt-bh" || CPU == "tt-bh-tensix"; }
+
 public:
   RISCVTargetInfo(const llvm::Triple &Triple, const TargetOptions &)
       : TargetInfo(Triple) {
@@ -56,7 +60,30 @@ public:
     if (!isValidCPUName(Name))
       return false;
     CPU = Name;
+    if (isTTBabyCore()) {
+      Char32Type = UnsignedLong;
+    }
     return true;
+  }
+
+  IntType getIntTypeByWidth(unsigned BitWidth, bool IsSigned) const override {
+    if (isTTBabyCore() && BitWidth == 32)
+      return IsSigned ? SignedLong : UnsignedLong;
+    return TargetInfo::getIntTypeByWidth(BitWidth, IsSigned);
+  }
+
+  IntType getLeastIntTypeByWidth(unsigned BitWidth,
+                                 bool IsSigned) const override {
+    if (isTTBabyCore() && BitWidth > 16 && BitWidth <= 32)
+      return IsSigned ? SignedLong : UnsignedLong;
+    return TargetInfo::getLeastIntTypeByWidth(BitWidth, IsSigned);
+  }
+
+  IntType getFastIntTypeByWidth(unsigned BitWidth,
+                                bool IsSigned) const override {
+    if (isTTBabyCore() && BitWidth <= 32)
+      return IsSigned ? SignedInt : UnsignedInt;
+    return TargetInfo::getFastIntTypeByWidth(BitWidth, IsSigned);
   }
 
   StringRef getABI() const override { return ABI; }
