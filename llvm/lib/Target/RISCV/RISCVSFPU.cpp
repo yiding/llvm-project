@@ -760,9 +760,8 @@ KnownBits RISCVSFPU::getKnownWord(const Value *V, const DataLayout &DL) {
   if ((Known.One | Known.Zero).countl_one() >= 8)
     return Known;
   if (std::optional<uint8_t> Opcode = getOpcode(V, DL)) {
-    Known = KnownBits(32);
-    Known.One = static_cast<uint32_t>(*Opcode) << 24;
-    Known.Zero = static_cast<uint32_t>(static_cast<uint8_t>(~*Opcode)) << 24;
+    Known.One.insertBits(*Opcode, 24, 8);
+    Known.Zero.insertBits(static_cast<uint8_t>(~*Opcode), 24, 8);
   }
   return Known;
 }

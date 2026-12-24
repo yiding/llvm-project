@@ -142,6 +142,7 @@ void RISCVCodeGenPassBuilder::addPreISel(PassManagerWrapper &PMW) {
     GMOptions.SizeOnly = false;
     addModulePass(GlobalMergePass(&getTM(), GMOptions), PMW);
   }
+  addFunctionPass(RISCVSFPURecordingsPass(&getTM()), PMW);
 }
 
 void RISCVCodeGenPassBuilder::addCodeGenPrepare(PassManagerWrapper &PMW) {

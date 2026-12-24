@@ -31,6 +31,7 @@
 ; CHECK-NEXT:   expand-reductions
 ; CHECK-NEXT:   sjlj-eh-prepare
 ; CHECK-NEXT:   dwarf-eh-prepare
+; CHECK-NEXT:   riscv-sfpu-recordings
 ; CHECK-NEXT:   inline-asm-prepare
 ; CHECK-NEXT:   safe-stack
 ; CHECK-NEXT:   stack-protector

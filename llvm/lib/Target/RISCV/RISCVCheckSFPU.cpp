@@ -334,6 +334,7 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
   const uint32_t InstrBufAddress =
       TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress();
   HasError = !IsOptimized && (HasError || Checker.hasError());
+  Changed |= RISCVSFPU::moveOutOfRecordings(F, InstrBufAddress);
   if (IsOptimized)
     Changed |= RISCVSFPU::sinkAllLanesOps(F, InstrBufAddress);
   Changed |= RISCVSFPU::lowerMasks(F, InstrBufAddress, IsOptimized, HasError);

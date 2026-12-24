@@ -383,6 +383,18 @@ public:
 FunctionPass *createRISCVCheckSFPULegacyPass();
 void initializeRISCVCheckSFPULegacyPass(PassRegistry &);
 
+/// Keeps instruction selection from putting anything between recorded words.
+class RISCVSFPURecordingsPass
+    : public RequiredPassInfoMixin<RISCVSFPURecordingsPass> {
+  const RISCVTargetMachine *TM;
+
+public:
+  RISCVSFPURecordingsPass(const RISCVTargetMachine *TM) : TM(TM) {}
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM);
+};
+FunctionPass *createRISCVSFPURecordingsLegacyPass();
+void initializeRISCVSFPURecordingsLegacyPass(PassRegistry &);
+
 /// Marks functions that have to be inlined because of SFPU values.
 class RISCVInlineSFPUPass : public OptionalPassInfoMixin<RISCVInlineSFPUPass> {
 public:

@@ -82,10 +82,7 @@ public:
 static bool canCopy(const Instruction &I) {
   if (isa<BitCastInst, ExtractValueInst>(I))
     return isSFPUType(EVT::getEVT(I.getType(), /*HandleUnknown=*/true));
-  const auto *II = dyn_cast<IntrinsicInst>(&I);
-  return II && II->doesNotAccessMemory() &&
-         Intrinsic::getBaseName(II->getIntrinsicID())
-             .starts_with("llvm.riscv.tt.sfp.");
+  return isMovableOp(I);
 }
 
 /// Whether V can be computed again anywhere without a value in a register.
@@ -169,19 +166,35 @@ bool Sink::shouldMove(const Instruction &I) const {
 /// Go back from At on the way that all paths to it have in common, up to one of
 /// Defs or a barrier. In the first case, set Def. Otherwise return the place
 /// before which to compute the value.
+///
+/// This is not in a recording, and where all lanes are enabled if there is such
+/// a place, but never on the other side of a call.
 Instruction *Sink::findPlace(Instruction &At, ArrayRef<Instruction *> Defs,
                              Instruction *&Def) const {
-  Instruction *Place = &At;
+  auto IsGood = [&](const Instruction &I) {
+    return !NotEnabled.contains(&I) && !Recorded.contains(&I);
+  };
+  // The best place is the first one after a barrier. If that isn't good, then
+  // the first good one.
+  Instruction *Place = &At, *Good = IsGood(At) ? &At : nullptr;
+  Instruction *First = nullptr;
   unsigned Depth = LI.getLoopDepth(At.getParent());
-  // Whether to stop at a barrier. Go on if all lanes would have to be enabled
-  // for the operation there, but never across a call.
   auto IsEnd = [&](bool HasCall) {
-    return HasCall || !NotEnabled.contains(Place);
+    if (!IsGood(*Place) && Good)
+      Place = Good;
+    if (!First)
+      First = Place;
+    return HasCall || IsGood(*Place);
   };
   for (Instruction *I = &At;;) {
+    BasicBlock *BB = I->getParent();
     while (Instruction *Prev = I->getPrevNode()) {
       I = Prev;
       if (is_contained(Defs, I)) {
+        // The end of this recording isn't known. It could include anything
+        // before the use, but that is least likely after all of its words.
+        if (Recorded.contains(I) && First)
+          return First;
         Def = I;
         return nullptr;
       }
@@ -190,16 +203,20 @@ Instruction *Sink::findPlace(Instruction &At, ArrayRef<Instruction *> Defs,
           return Place;
         Place = I;
       }
+      if (!isa<PHINode>(I) && IsGood(*I) &&
+          (!Good || LI.getLoopDepth(BB) <= LI.getLoopDepth(Good->getParent())))
+        Good = I;
     }
-    BasicBlock *BB = I->getParent();
     BasicBlock *Dom = DT.getNode(BB)->getIDom()->getBlock();
     const bool HasBarrier = isAnyBetween(BlocksWithBarrier, *Dom, *BB);
     if (HasBarrier && IsEnd(isAnyBetween(BlocksWithCall, *Dom, *BB)))
       return Place;
     I = Dom->getTerminator();
     // This can be an invoke or callbr.
-    if (Barriers.contains(I))
+    if (Barriers.contains(I)) {
+      IsEnd(/*HasCall=*/true);
       return Place;
+    }
     const unsigned New = LI.getLoopDepth(Dom);
     if (HasBarrier || New < Depth)
       Place = I;

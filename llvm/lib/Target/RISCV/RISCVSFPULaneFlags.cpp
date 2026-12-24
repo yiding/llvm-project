@@ -200,6 +200,8 @@ public:
             bool IsSilent)
       : F(F), DL(F.getDataLayout()), InstrBufAddress(InstrBufAddress),
         IsOptimized(IsOptimized), IsSilent(IsSilent) {}
+  /// Leave these out, as findMaybeRecorded knows all about them.
+  SmallPtrSet<const Instruction *, 16> Ignored;
   void findReplayed();
   LaneFlagEffect getEffect(const Instruction &I,
                            bool FindRecordings = false) const;
@@ -381,6 +383,8 @@ void LaneFlags::getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
                            bool FindRecordings) const {
   // What is only recorded has no effect until it is played.
   if (Replayed && !FindRecordings && Replayed->isOnlyRecorded(I))
+    return;
+  if (Ignored.contains(&I))
     return;
   auto Add = [&](LaneFlagEffect Effect, bool IsStackOp) {
     if (Effect != LaneFlagEffect::None)
@@ -2260,15 +2264,25 @@ void LaneFlags::findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
 }
 
 /// Find the instructions that could be in a recording, also in one that is
-/// executed at the same time, unless its words are known and nothing is between
-/// them. This is wider than ReplayedWords::isOnlyRecorded, which is for what
-/// certainly has no effect yet.
+/// executed at the same time. This is wider than ReplayedWords::isOnlyRecorded,
+/// which is for what certainly has no effect yet.
 void LaneFlags::findMaybeRecorded(SmallPtrSetImpl<const Instruction *> &Out) {
   // Without findReplayed, which leaves out recordings that don't matter for the
   // flags. They matter here if something for all lanes is in them.
+  for (Instruction &I : instructions(F)) {
+    const WordRecording R = getWordRecording(I, InstrBufAddress);
+    if (!R.IsComplete)
+      continue;
+    Ignored.insert(&I);
+    for (const Instruction *J = &I; J != R.End;) {
+      J = J->getNextNode();
+      Ignored.insert(J);
+      Out.insert(J);
+    }
+  }
   analyze();
   forEachInst([&](const Instruction &I, const State &S) {
-    if (S.IsRecording)
+    if (S.IsRecording && getAllLanesKind(I) != AllLanesKind::State)
       Out.insert(&I);
   });
 }

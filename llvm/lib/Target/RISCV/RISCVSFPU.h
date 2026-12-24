@@ -489,8 +489,29 @@ void findMasked(Function &F, uint32_t InstrBufAddress,
 void findNotEnabled(Function &F, uint32_t InstrBufAddress,
                     SmallPtrSetImpl<const Instruction *> &Out);
 
-/// Find the instructions that could be in a recording for the replay buffer,
-/// unless all of the recording is known.
+/// Whether I is an operation of the SFPU for all lanes or on masks that only
+/// computes a value: it can be at any place, and more than once.
+bool isMovableOp(const Instruction &I);
+
+/// A recording for the replay buffer of which the instructions are pushed as
+/// words, one directly after the other.
+struct WordRecording {
+  /// The last word that is known to be in the recording, or null if there is
+  /// no recording or it begins with something else.
+  Instruction *End = nullptr;
+  /// Whether the recording certainly ends there.
+  bool IsComplete = false;
+};
+/// Return the recording that Begin starts. Operations that can be anywhere
+/// don't count, as they have no place among the words.
+WordRecording getWordRecording(Instruction &Begin, uint32_t InstrBufAddress);
+
+/// Move operations that can be anywhere out of recordings that only have words
+/// otherwise. If they stayed there, they would be recorded.
+bool moveOutOfRecordings(Function &F, uint32_t InstrBufAddress);
+
+/// Find the instructions that could be in a recording for the replay buffer.
+/// An operation for all lanes that accesses state isn't expected in one.
 void findMaybeRecorded(Function &F, uint32_t InstrBufAddress,
                        SmallPtrSetImpl<const Instruction *> &Out);
 

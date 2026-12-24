@@ -65,6 +65,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVCheckAtomicsLegacyPass(*PR);
   initializeRISCVCheckVectorOpsLegacyPass(*PR);
   initializeRISCVCheckSFPULegacyPass(*PR);
+  initializeRISCVSFPURecordingsLegacyPass(*PR);
   initializeRISCVExpandPseudoPostRALegacyPass(*PR);
   initializeRISCVMergeBaseOffsetLegacyPass(*PR);
   initializeRISCVOptWInstrsLegacyPass(*PR);
@@ -476,6 +477,7 @@ bool RISCVPassConfig::addPreISel() {
                                   /* OnlyOptimizeForSize */ false,
                                   /* MergeExternalByDefault */ true));
   }
+  addPass(createRISCVSFPURecordingsLegacyPass());
 
   return false;
 }
