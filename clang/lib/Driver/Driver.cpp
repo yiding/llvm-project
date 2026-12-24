@@ -1914,7 +1914,12 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   // Construct the list of inputs.
   InputList Inputs;
   BuildInputs(C->getDefaultToolChain(), *TranslatedArgs, Inputs);
-  if (HasConfigFileTail && Inputs.size()) {
+  // Headers are precompiled, not linked, even without an option that says so.
+  bool HasLinkedInput = llvm::any_of(Inputs, [](const InputTy &I) {
+    return llvm::is_contained(types::getCompilationPhases(I.first),
+                              phases::Link);
+  });
+  if (HasConfigFileTail && HasLinkedInput) {
     Arg *FinalPhaseArg;
     if (getFinalPhase(*TranslatedArgs, &FinalPhaseArg) == phases::Link) {
       DerivedArgList TranslatedLinkerIns(*CfgOptionsTail);
