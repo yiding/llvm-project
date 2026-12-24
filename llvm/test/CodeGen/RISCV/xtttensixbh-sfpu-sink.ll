@@ -421,3 +421,122 @@ end:
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %n, i32 4, i32 7, i32 4)
   ret void
 }
+
+; The same value is computed before and after a call. Each needs its own
+; instructions, as no value can be live across the call. Here it is on one of
+; the ways to the second one.
+define void @repeated_one_path(i1 %c) nounwind {
+; CHECK-LABEL: repeated_one_path:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    addi sp, sp, -16
+; CHECK-NEXT:    sw ra, 12(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sfploadi L0, 4, 2
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    andi a0, a0, 1
+; CHECK-NEXT:    beqz a0, .LBB10_2
+; CHECK-NEXT:  # %bb.1: # %then
+; CHECK-NEXT:    call other
+; CHECK-NEXT:  .LBB10_2: # %end
+; CHECK-NEXT:    sfploadi L0, 4, 2
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    lw ra, 12(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    addi sp, sp, 16
+; CHECK-NEXT:    ret
+entry:
+  %ac = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %ac)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 0)
+  br i1 %c, label %then, label %end
+then:
+  call void @other()
+  br label %end
+end:
+  %bc = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %bc)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 2)
+  ret void
+}
+
+; It is only after both, so there is no reason to compute it twice.
+define void @repeated_call_after(i1 %c) nounwind {
+; CHECK-LABEL: repeated_call_after:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    sfploadi L0, 4, 2
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    andi a0, a0, 1
+; CHECK-NEXT:    beqz a0, .LBB11_2
+; CHECK-NEXT:  # %bb.1: # %then
+; CHECK-NEXT:    addi sp, sp, -16
+; CHECK-NEXT:    sw ra, 12(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    call other
+; CHECK-NEXT:    lw ra, 12(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    addi sp, sp, 16
+; CHECK-NEXT:  .LBB11_2: # %end
+; CHECK-NEXT:    ret
+entry:
+  %ac = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %ac)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 0)
+  br i1 %c, label %then, label %end
+then:
+  %bc = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %bc)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 2)
+  call void @other()
+  br label %end
+end:
+  ret void
+}
+
+; The call after it in the loop is also before it.
+define void @repeated_loop(i1 %c) nounwind {
+; CHECK-LABEL: repeated_loop:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    addi sp, sp, -16
+; CHECK-NEXT:    sw ra, 12(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sw s0, 8(sp) # 4-byte Folded Spill
+; CHECK-NEXT:    sfploadi L0, 4, 2
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    andi s0, a0, 1
+; CHECK-NEXT:    j .LBB12_2
+; CHECK-NEXT:  .LBB12_1: # %latch
+; CHECK-NEXT:    # in Loop: Header=BB12_2 Depth=1
+; CHECK-NEXT:    beqz s0, .LBB12_4
+; CHECK-NEXT:  .LBB12_2: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    sfploadi L0, 4, 2
+; CHECK-NEXT:    sfpnot L0, L0
+; CHECK-NEXT:    sfpstore L0, 2, 4, 7
+; CHECK-NEXT:    beqz s0, .LBB12_1
+; CHECK-NEXT:  # %bb.3: # %then
+; CHECK-NEXT:    # in Loop: Header=BB12_2 Depth=1
+; CHECK-NEXT:    call other
+; CHECK-NEXT:    j .LBB12_1
+; CHECK-NEXT:  .LBB12_4: # %end
+; CHECK-NEXT:    lw ra, 12(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    lw s0, 8(sp) # 4-byte Folded Reload
+; CHECK-NEXT:    addi sp, sp, 16
+; CHECK-NEXT:    ret
+entry:
+  %ac = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %ac)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 0)
+  br label %loop
+loop:
+  %bc = call <32 x i32> @llvm.riscv.tt.sfp.splat.v32i32(i32 4)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.not(<32 x i32> %bc)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 2)
+  br i1 %c, label %then, label %latch
+then:
+  call void @other()
+  br label %latch
+latch:
+  br i1 %c, label %loop, label %end
+end:
+  ret void
+}

@@ -497,6 +497,14 @@ public:
     return true;
   }
 
+  /// Return false if MachineCSE should not use the result of CSMI, which
+  /// computes the same as MI and dominates it, instead of MI. A target can
+  /// prevent values from being live at places where it can't keep them.
+  virtual bool shouldCSE(const MachineInstr &MI,
+                         const MachineInstr &CSMI) const {
+    return true;
+  }
+
   /// Re-issue the specified 'original' instruction at the
   /// specific location targeting a new destination register.
   /// The register in Orig->getOperand(0).getReg() will be substituted by

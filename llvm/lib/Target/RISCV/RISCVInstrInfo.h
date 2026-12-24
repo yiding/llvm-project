@@ -198,6 +198,8 @@ public:
 
   bool shouldHoist(const MachineInstr &MI,
                    const MachineLoop *FromLoop) const override;
+  bool shouldCSE(const MachineInstr &MI,
+                 const MachineInstr &CSMI) const override;
 
   std::optional<DestSourcePair>
   isCopyInstrImpl(const MachineInstr &MI) const override;

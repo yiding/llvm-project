@@ -623,10 +623,12 @@ bool MachineCSEImpl::ProcessBlockCSE(MachineBasicBlock *MBB) {
     }
 
     // Check if it's profitable to perform this CSE.
-    bool DoCSE = true;
+    bool DoCSE = TII->shouldCSE(MI, *CSMI);
+    LLVM_DEBUG(if (!DoCSE) dbgs() << "*** Not wanted by target, avoid CSE!\n");
     unsigned NumDefs = MI.getNumDefs();
 
-    for (unsigned i = 0, e = MI.getNumOperands(); NumDefs && i != e; ++i) {
+    for (unsigned i = 0, e = MI.getNumOperands(); DoCSE && NumDefs && i != e;
+         ++i) {
       MachineOperand &MO = MI.getOperand(i);
       if (!MO.isReg() || !MO.isDef())
         continue;

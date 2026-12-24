@@ -2434,18 +2434,50 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   }
 }
 
+/// Whether MI computes an SFPU value. These can't be live across a call,
+/// because they can't be spilled.
+static bool definesSFPUValue(const MachineInstr &MI) {
+  const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
+  return any_of(MI.defs(), [&](const MachineOperand &MO) {
+    return MO.isReg() && MO.getReg().isVirtual() &&
+           RISCVSFPU::isSFPURegClass(MRI.getRegClass(MO.getReg()));
+  });
+}
+
+static bool isAnyCall(iterator_range<MachineBasicBlock::const_iterator> MIs) {
+  return any_of(MIs, [](const MachineInstr &MI) { return MI.isCall(); });
+}
+
 bool RISCVInstrInfo::shouldHoist(const MachineInstr &MI,
                                  const MachineLoop *FromLoop) const {
-  // SFPU values can't be live across a call, because they can't be spilled.
-  const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
-  if (none_of(MI.defs(), [&](const MachineOperand &MO) {
-        return MO.isReg() && MO.getReg().isVirtual() &&
-               RISCVSFPU::isSFPURegClass(MRI.getRegClass(MO.getReg()));
-      }))
+  return !definesSFPUValue(MI) ||
+         none_of(FromLoop->blocks(),
+                 [](const MachineBasicBlock *MBB) { return isAnyCall(*MBB); });
+}
+
+bool RISCVInstrInfo::shouldCSE(const MachineInstr &MI,
+                               const MachineInstr &CSMI) const {
+  if (!MI.getMF()->getFrameInfo().hasCalls() || !definesSFPUValue(MI))
     return true;
-  return none_of(FromLoop->blocks(), [](const MachineBasicBlock *MBB) {
-    return any_of(*MBB, [](const MachineInstr &I) { return I.isCall(); });
-  });
+  const MachineBasicBlock *MBB = MI.getParent(), *CSMBB = CSMI.getParent();
+  if (MBB == CSMBB)
+    return !isAnyCall({CSMI.getIterator(), MI.getIterator()});
+  if (isAnyCall({CSMI.getIterator(), CSMBB->end()}) ||
+      isAnyCall({MBB->begin(), MI.getIterator()}))
+    return false;
+  // CSMBB is on all paths to MBB. If MBB is in a loop without CSMBB, this also
+  // looks at all of MBB.
+  SmallPtrSet<const MachineBasicBlock *, 16> Seen;
+  SmallVector<const MachineBasicBlock *, 16> Worklist(MBB->predecessors());
+  while (!Worklist.empty()) {
+    const MachineBasicBlock *Pred = Worklist.pop_back_val();
+    if (Pred == CSMBB || !Seen.insert(Pred).second)
+      continue;
+    if (isAnyCall(*Pred))
+      return false;
+    append_range(Worklist, Pred->predecessors());
+  }
+  return true;
 }
 
 bool RISCVInstrInfo::isAsCheapAsAMove(const MachineInstr &MI) const {
