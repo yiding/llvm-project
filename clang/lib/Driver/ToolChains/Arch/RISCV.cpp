@@ -185,6 +185,14 @@ void riscv::getRISCVTargetFeatures(const Driver &D, const llvm::Triple &Triple,
       Features.push_back("-fix-sifive-mal-9174");
   }
 
+  if (const Arg *A = Args.getLastArg(options::OPT_mtt_fix_whbhebreak,
+                                     options::OPT_mno_tt_fix_whbhebreak)) {
+    if (A->getOption().matches(options::OPT_mtt_fix_whbhebreak))
+      Features.push_back("+tt-fix-ebreak");
+    else
+      Features.push_back("-tt-fix-ebreak");
+  }
+
   if (Triple.isRISCV32()) {
     // Handle `-mzilsd-word-align` and `-mzilsd-strict-align` on rv32. These
     // interact with the scalar alignment options - if unaligned scalar memory

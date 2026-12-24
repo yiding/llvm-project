@@ -6008,9 +6008,6 @@ foreach Opt = ["optimize-extend", "optimize-hll", "tensix-optimize-cc",
   def : Flag<["-"], "mno-tt-"#Opt>, Group<clang_ignored_m_Group>;
 }
 def : Joined<["-"], "mtt-tensix-replay-buffer-size=">, Group<clang_ignored_m_Group>;
-// FIXME: Forward this one to the backend, once it has the workaround.
-def mtt_fix_whbhebreak : Flag<["-"], "mtt-fix-whbhebreak">, Group<clang_ignored_m_Group>;
-def mno_tt_fix_whbhebreak : Flag<["-"], "mno-tt-fix-whbhebreak">, Group<clang_ignored_m_Group>;
 
 def mrelax : Flag<["-"], "mrelax">, Group<m_Group>,
   HelpText<"Enable linker relaxation">;
@@ -6082,6 +6079,11 @@ def mfix_sifive_mal_9191 : Flag<["-"], "mfix-sifive-mal-9191">, Group<m_Group>,
 def mno_fix_sifive_mal_9191 : Flag<["-"], "mno-fix-sifive-mal-9191">, Group<m_Group>,
   Alias<mno_fix_sifive_mal_9174>,
   HelpText<"Don't workaround SiFive erratum MAL-9191 (RISC-V only)">;
+def mtt_fix_whbhebreak : Flag<["-"], "mtt-fix-whbhebreak">, Group<m_Group>,
+  HelpText<"Put nops after ebreak, so that a debugger can resume Tenstorrent "
+           "Wormhole and Blackhole cores (RISC-V only)">;
+def mno_tt_fix_whbhebreak : Flag<["-"], "mno-tt-fix-whbhebreak">, Group<m_Group>,
+  HelpText<"Don't put nops after ebreak (RISC-V only)">;
 def mno_thumb : Flag<["-"], "mno-thumb">, Group<m_arm_Features_Group>;
 def mrestrict_it: Flag<["-"], "mrestrict-it">, Group<m_arm_Features_Group>,
   HelpText<"Disallow generation of complex IT blocks. It is off by default.">;

@@ -97,3 +97,8 @@
 
 // RVE: "-target-feature" "+e"
 // RVE-SAME: "-target-feature" "-i"
+
+// RUN: %clang --target=riscv32-unknown-elf -mcpu=tt-bh -### %s -mtt-fix-whbhebreak 2>&1 | FileCheck %s -check-prefix=TT-FIX-EBREAK
+// RUN: %clang --target=riscv32-unknown-elf -mcpu=tt-bh -### %s -mtt-fix-whbhebreak -mno-tt-fix-whbhebreak 2>&1 | FileCheck %s -check-prefix=NO-TT-FIX-EBREAK
+// TT-FIX-EBREAK: "-target-feature" "+tt-fix-ebreak"
+// NO-TT-FIX-EBREAK: "-target-feature" "-tt-fix-ebreak"
