@@ -2322,6 +2322,11 @@ def fconstexpr_steps_EQ : Joined<["-"], "fconstexpr-steps=">, Group<f_Group>,
   Visibility<[ClangOption, CC1Option]>,
   HelpText<"Set the maximum number of steps in constexpr function evaluation (0 = no limit)">,
   MarshallingInfoInt<LangOpts<"ConstexprStepLimit">, "1048576">;
+defm constexpr_unknown_references : BoolFOption<"constexpr-unknown-references",
+  LangOpts<"ConstexprUnknownRefs">, DefaultFalse,
+  PosFlag<SetTrue, [], [ClangOption, CC1Option],
+    "Allow references with unknown value in constant expressions before C++23, as GCC does (P2280)">,
+  NegFlag<SetFalse, [], [ClangOption]>>;
 defm experimental_new_constant_interpreter : BoolFOption<"experimental-new-constant-interpreter",
   LangOpts<"EnableNewConstInterp">, Default<"CLANG_USE_EXPERIMENTAL_CONST_INTERP">,
   PosFlag<SetTrue, [], [ClangOption, CC1Option]>,

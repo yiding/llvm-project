@@ -4529,6 +4529,8 @@ static void RenderCharacterOptions(const ArgList &Args, const llvm::Triple &T,
 
   // The default depends on the language standard.
   Args.AddLastArg(CmdArgs, options::OPT_fchar8__t, options::OPT_fno_char8__t);
+  Args.addOptInFlag(CmdArgs, options::OPT_fconstexpr_unknown_references,
+                    options::OPT_fno_constexpr_unknown_references);
   Args.addAllArgs(CmdArgs,
                   {options::OPT_ftt_nttp, options::OPT_ftt_constinit,
                    options::OPT_ftt_consteval, options::OPT_ftt_no_dyninit});

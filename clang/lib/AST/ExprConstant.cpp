@@ -3478,8 +3478,9 @@ static bool evaluateVarDeclInit(EvalInfo &Info, const Expr *E,
                                 unsigned Version, APValue *&Result) {
   // C++23 [expr.const]p8 If we have a reference type allow unknown references
   // and pointers.
-  bool AllowConstexprUnknown =
-      Info.getLangOpts().CPlusPlus23 && VD->getType()->isReferenceType();
+  bool AllowConstexprUnknown = (Info.getLangOpts().CPlusPlus23 ||
+                                Info.getLangOpts().ConstexprUnknownRefs) &&
+                               VD->getType()->isReferenceType();
 
   APValue::LValueBase Base(VD, Frame ? Frame->Index : 0, Version);
 
