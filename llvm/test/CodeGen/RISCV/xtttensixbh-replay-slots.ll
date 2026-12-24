@@ -6,6 +6,7 @@
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/used.ll | FileCheck %t/used.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/runtime.ll | FileCheck %t/runtime.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/closed.ll | FileCheck %t/closed.ll
+; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/operands.ll | FileCheck %t/operands.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -riscv-sfpu-replay-slots=32 -S < %t/forms.ll | FileCheck %t/forms.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/mop.ll | FileCheck %t/mop.ll
 
@@ -197,6 +198,26 @@ define void @record(i32 %n) {
   call void @llvm.riscv.tt.push(i32 u0x84000120)
   call void @llvm.riscv.tt.push(i32 u0x84000120)
   call void @llvm.riscv.tt.push(i32 u0x84000120)
+  ret void
+}
+
+;--- operands.ll
+; The opcode is known if operands that aren't are added to it, also after
+; instcombine has made an or of the addition.
+; CHECK: define void @add(i32 %n) [[ALL:#[0-9]+]]
+; CHECK: define void @or(i32 %n) [[ALL]]
+; CHECK: attributes [[ALL]] = {{{.*}} "riscv-tt-replay-slots"="65535"
+define void @add(i32 %n) {
+  %a = shl nuw nsw i32 %n, 2
+  %w = add nuw nsw i32 %a, u0x100ec000
+  call void @llvm.riscv.tt.push(i32 %w)
+  ret void
+}
+define void @or(i32 %n) {
+  %a = shl nuw nsw i32 %n, 2
+  %b = or disjoint i32 %a, u0x100ec000
+  %w = add nuw nsw i32 %b, %n
+  call void @llvm.riscv.tt.push(i32 %w)
   ret void
 }
 

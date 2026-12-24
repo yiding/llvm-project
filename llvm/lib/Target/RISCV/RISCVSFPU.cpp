@@ -748,7 +748,7 @@ static std::optional<uint8_t> getOpcode(const Value *V, const DataLayout &DL,
                : std::nullopt;
   const Value *A, *B;
   constexpr unsigned MaxDepth = 6;
-  if (Depth == MaxDepth || !match(V, m_Add(m_Value(A), m_Value(B))))
+  if (Depth == MaxDepth || !match(V, m_AddLike(m_Value(A), m_Value(B))))
     return std::nullopt;
   if (std::optional<uint8_t> Opcode = getOpcode(A, DL, Depth + 1))
     return Opcode;
