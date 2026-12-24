@@ -161,6 +161,31 @@ define void @nine() nounwind {
   ret void
 }
 
+; Also after an instruction that isn't known.
+; CHECK: error: {{.*}}in function nine_unknown void (i32): too many SFPU conditions are nested here, as the stack for lane flags has 8 elements
+define void @nine_unknown(i32 %word) nounwind {
+  call void @llvm.riscv.tt.push(i32 %word)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.pushc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  call void @llvm.riscv.tt.sfp.cc.popc(i32 0)
+  ret void
+}
+
 ; CHECK: error: {{.*}}in function branch void (i1): the number of lane flags on the stack (sfppushc without sfppopc) depends on the path to this place
 define void @branch(i1 %c) nounwind {
   br i1 %c, label %then, label %end

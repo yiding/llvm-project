@@ -4,33 +4,44 @@
 
 ; Mistakes with masks.
 
-; CHECK: error: mask.h:5:3: in function mixed void (): an SFPU operation with a mask (llvm.riscv.tt.sfp.mask.cmp.i) can't be in the same function as one that depends on the lane flags (llvm.riscv.tt.sfp.cc.load at flags.h:7:9)
+; Operations that access state stay where they are, so all lanes have to be
+; enabled there. This is what happens if a function with masks is called where
+; C++ code has disabled lanes.
+; CHECK: error: mask.h:5:3: in function mixed void (): an SFPU operation for all lanes (llvm.riscv.tt.sfp.load) can't be used here, because lanes may be disabled since the change of the lane flags at flags.h:7:9
 define void @mixed() !dbg !5 {
+  %l = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0), !dbg !9
+  call void @llvm.riscv.tt.sfp.cc.setcc.v32i32(<32 x i32> %l, i32 0), !dbg !9
   %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0), !dbg !8
   %x = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 0, i32 16), !dbg !8
-  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %x, <32 x i32> %a, i32 4, i32 7, i32 2), !dbg !8
-  %b = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0), !dbg !9
-  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %b, i32 4, i32 7, i32 4), !dbg !9
+  %r = call <32 x i32> @llvm.riscv.tt.sfp.mask.merge.v32i32(<32 x i32> %x, <32 x i32> %a, <32 x i32> %l), !dbg !8
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 4), !dbg !8
+  call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10), !dbg !9
   ret void, !dbg !8
 }
 
-; CHECK: error: mask.h:5:3: in function mixed_merge void (): an SFPU operation with a mask (llvm.riscv.tt.sfp.mask.merge) can't be in the same function as one that depends on the lane flags (llvm.riscv.tt.sfp.cc.setcc at flags.h:7:9)
-define void @mixed_merge() !dbg !10 {
+; Without a mask in the function.
+; CHECK: error: mask.h:5:3: in function mixed_load void (): an SFPU operation for all lanes (llvm.riscv.tt.sfp.load) can't be used here, because lanes may be disabled since the change of the lane flags at flags.h:7:9
+define void @mixed_load() !dbg !10 {
+  %l = call <32 x i32> @llvm.riscv.tt.sfp.cc.load.v32i32(<32 x i32> poison, i32 4, i32 7, i32 0), !dbg !12
+  call void @llvm.riscv.tt.sfp.cc.setcc.v32i32(<32 x i32> %l, i32 0), !dbg !12
   %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0), !dbg !11
-  %r = call <32 x i32> @llvm.riscv.tt.sfp.mask.merge.v32i32(<32 x i32> %a, <32 x i32> %a, <32 x i32> %a), !dbg !11
-  call void @llvm.riscv.tt.sfp.cc.setcc.v32i32(<32 x i32> %a, i32 0), !dbg !12
-  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 4), !dbg !11
   call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10), !dbg !12
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %a, i32 4, i32 7, i32 4), !dbg !11
   ret void, !dbg !11
 }
 
-; The builtins of TT's compiler depend on the lane flags too.
-; CHECK: error: mask.h:5:3: in function mixed_builtin void (): an SFPU operation with a mask (llvm.riscv.tt.sfp.mask.merge) can't be in the same function as one that depends on the lane flags (llvm.riscv.tt.sfp.cc.abs at flags.h:7:9)
-define void @mixed_builtin() !dbg !19 {
+; The change is in another block.
+; CHECK: error: mask.h:5:3: in function mixed_store void (i1): an SFPU operation for all lanes (llvm.riscv.tt.sfp.mask.store) can't be used here, because lanes may be disabled{{$}}
+define void @mixed_store(i1 %c) !dbg !19 {
   %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0), !dbg !20
-  %b = call <32 x i32> (metadata, ...) @llvm.riscv.tt.sfp.builtin.v32i32(metadata !"sfpabs", <32 x i32> %a, i32 0), !dbg !21
-  %r = call <32 x i32> @llvm.riscv.tt.sfp.mask.merge.v32i32(<32 x i32> %a, <32 x i32> %b, <32 x i32> %a), !dbg !20
-  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r, i32 4, i32 7, i32 4), !dbg !20
+  call void @llvm.riscv.tt.sfp.cc.setcc.v32i32(<32 x i32> %a, i32 0), !dbg !21
+  br i1 %c, label %then, label %end, !dbg !21
+then:
+  %x = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 0, i32 16), !dbg !20
+  call void @llvm.riscv.tt.sfp.mask.store.v32i32(<32 x i32> %x, <32 x i32> %a, i32 4, i32 7, i32 2), !dbg !20
+  br label %end, !dbg !20
+end:
+  call void @llvm.riscv.tt.sfp.cc.encc(i32 3, i32 10), !dbg !21
   ret void, !dbg !20
 }
 

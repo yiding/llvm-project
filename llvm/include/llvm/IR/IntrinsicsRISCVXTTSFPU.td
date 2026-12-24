@@ -511,10 +511,14 @@ def int_riscv_tt_sfp_lreg_keep
 // that <x> replaces, which is the one with the same position as the result.
 // cc.shft2.copy4.ror(b, c, d, v) keeps {undefined, b, c, d}.
 //
-// A function uses one kind or the other, not both. These can be used with
-// either: store, nop, assign.lv, readlreg, writelreg, writeconfig and
-// writeconfig.i. A store writes enabled lanes only, except with modifier 10.
-// readlreg and writelreg copy all lanes.
+// store, nop, assign.lv, readlreg, writelreg, writeconfig and writeconfig.i
+// belong to both kinds. A store writes enabled lanes only, except with modifier
+// 10. readlreg and writelreg copy all lanes.
+//
+// A function can have both kinds, usually after inlining. <x> means all lanes
+// wherever it is. If it only computes a value, LLVM can move it between changes
+// of the flags, and all lanes are enabled around it there. If it accesses state,
+// like load, it stays where it is, and all lanes have to be enabled already.
 //
 // All lanes are enabled and the stack is empty when a function starts. The same
 // has to be true when it returns and when it calls a function that isn't
@@ -666,12 +670,13 @@ def int_riscv_tt_sfp_tuple
 // to get the effect with the lane flags, and only keeps a mask in a register if
 // it is needed there. See RISCVSFPUMasks.cpp.
 //
-// Functions with these use the operations for all lanes, not cc.<x>. What a
+// These are used with the operations for all lanes, not with cc.<x>. What a
 // mask should apply to is said by mask.merge: an operation without a mask
 // computes all lanes. Those which do something else than returning a value have
 // a form with a mask. The others, like store and writeconfig, and unknown
 // instructions, for example from llvm.riscv.tt.push, run with all lanes
-// enabled.
+// enabled. The same function can also have code with cc.<x>, as long as that
+// has enabled all lanes again where one of these accesses state.
 //
 // These calls are not merged with others in different branches, because the
 // masks would be, too, and then can't be made from comparisons anymore.

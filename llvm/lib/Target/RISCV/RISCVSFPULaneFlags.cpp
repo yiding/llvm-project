@@ -30,6 +30,14 @@
 //    purpose of optimization.
 //    In functions that only have operations for all lanes, nothing is checked.
 //
+//    Operations for all lanes, with or without a mask, can be in the same
+//    function, usually because of inlining. Those that access state stay where
+//    the program has them, and all lanes have to be enabled there. This is also
+//    known then, whatever was before them. The others only compute a value, so
+//    LLVM can have moved them to any place, even between changes of the flags.
+//    Where lanes may be disabled, RISCVSFPUMasks.cpp saves the flags and
+//    enables all lanes around them.
+//
 // 3. Changes of the flags without an effect are removed, and the outermost
 //    condition doesn't use the stack: afterwards all lanes are enabled.
 //
@@ -67,6 +75,7 @@ using namespace llvm::RISCVSFPU;
 
 STATISTIC(NumFlagOpsRemoved, "Number of lane flag instructions removed");
 STATISTIC(NumStackRemoved, "Number of sfppushc removed for outer conditions");
+STATISTIC(NumSaved, "Number of times the flags are saved for all lanes");
 STATISTIC(NumMerged, "Number of merges combined with an operation");
 STATISTIC(NumOldValuesRemoved, "Number of unused old values removed");
 
@@ -138,6 +147,9 @@ class LaneFlags {
 
   /// The state at the start of each block.
   DenseMap<const BasicBlock *, State> In;
+  /// The blocks at whose end all lanes are enabled if the program is correct,
+  /// because of what follows on every path. See findExpectedEnabled.
+  DenseSet<const BasicBlock *> ExpectedAtEnd;
   /// Every instruction that pushes something on the stack has a number. Those
   /// that push an element for the same sfppopc are in one class.
   DenseMap<const Instruction *, unsigned> PushNumbers;
@@ -156,6 +168,9 @@ class LaneFlags {
   bool changesFlagsBetween(const Instruction &From,
                            const Instruction &To) const;
   void advance(const Instruction &I, State &S) const;
+  void findExpectedEnabled();
+  bool isExpectedBefore(const Instruction &I, bool After) const;
+  bool dependsOnFlags(const Instruction &I) const;
   void analyze();
   template <typename Fn> void forEachInst(Fn Visit);
 
@@ -191,6 +206,9 @@ public:
   bool run();
   void findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out);
   void findMasked(SmallPtrSetImpl<const Instruction *> &Out);
+  void findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out);
+  void findRecorded(SmallPtrSetImpl<const Instruction *> &Out);
+  unsigned enableForAllLanes();
 };
 } // namespace
 
@@ -206,6 +224,37 @@ static bool isAllLanesOp(Intrinsic::ID ID) {
 static Intrinsic::ID getIntrinsicID(const Value *V) {
   const auto *II = dyn_cast<IntrinsicInst>(V);
   return II ? II->getIntrinsicID() : Intrinsic::not_intrinsic;
+}
+
+bool RISCVSFPU::isFlagOp(const Instruction &I) {
+  const Intrinsic::ID ID = getIntrinsicID(&I);
+  return ID == Intrinsic::riscv_tt_sfp_assign_lv || (ID && isMaskedOp(ID));
+}
+
+AllLanesKind RISCVSFPU::getAllLanesKind(const Instruction &I) {
+  const auto *II = dyn_cast<IntrinsicInst>(&I);
+  if (!II)
+    return AllLanesKind::None;
+  const Intrinsic::ID ID = II->getIntrinsicID();
+  if (const auto *Info = lookupSFPUCCIntrinsicByAllLanes(ID))
+    return Info->IsState ? AllLanesKind::State : AllLanesKind::Value;
+  if (!Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp.mask."))
+    return AllLanesKind::None;
+  if (!II->doesNotAccessMemory())
+    return AllLanesKind::State;
+  switch (ID) {
+  // Nothing is computed where these are, only where the mask is used.
+  case Intrinsic::riscv_tt_sfp_mask_cmp:
+  case Intrinsic::riscv_tt_sfp_mask_cmp_i:
+  case Intrinsic::riscv_tt_sfp_mask_and:
+  case Intrinsic::riscv_tt_sfp_mask_or:
+  case Intrinsic::riscv_tt_sfp_mask_xor:
+  case Intrinsic::riscv_tt_sfp_mask_not:
+  case Intrinsic::riscv_tt_sfp_mask_all:
+    return AllLanesKind::None;
+  default:
+    return AllLanesKind::Value;
+  }
 }
 
 static uint64_t getImm(const IntrinsicInst &II, unsigned Arg) {
@@ -573,6 +622,14 @@ void LaneFlags::advance(const Instruction &I, State &S) const {
       }
       break;
     }
+  }
+  // Without this, one unknown instruction would end all knowledge. A place
+  // where lanes are known to be disabled is an error.
+  if ((Current.IsUnknown || S.IsStackUnknown || S.IsRecording) &&
+      !Current.IsMasked && getAllLanesKind(I) == AllLanesKind::State) {
+    Current = Flags();
+    Current.IsSameAsBelow = S.Stack.empty();
+    S.IsStackUnknown = S.IsRecording = false;
   }
 }
 
@@ -1121,13 +1178,15 @@ void LaneFlags::checkState() {
 
     // Only look at the first one. Inline assembly can have more, but these are
     // not checked as long as the stack isn't wrong at the end.
-    if (Effects.size() != 1 || S.IsStackUnknown)
+    if (Effects.size() != 1)
       return;
-    if (Effects[0].NeedsStack && S.Stack.empty()) {
+    if (Effects[0].NeedsStack && S.Stack.empty() && !S.IsStackUnknown) {
       HasStackError = true;
       Report("there are no lane flags on the stack for this (sfppopc without "
              "sfppushc)");
     } else if (Effects[0].Kind == LaneFlagEffect::Push && S.Stack.size() == 8) {
+      // Unknown instructions don't matter here: they would have to remove
+      // elements without restoring the stack.
       HasStackError = true;
       Report("too many SFPU conditions are nested here, as the stack for lane "
              "flags has 8 elements");
@@ -2123,6 +2182,168 @@ void LaneFlags::findMasked(SmallPtrSetImpl<const Instruction *> &Out) {
     if (!S.IsInconsistent && S.Current.IsMasked)
       Out.insert(&I);
   });
+}
+
+/// Find the places after which the flags aren't changed on any path until all
+/// lanes have to be enabled: at an operation for all lanes that accesses state,
+/// at a return, or at a call of a function that relies on them. So they must be
+/// enabled there already, even if it isn't known what came before.
+void LaneFlags::findExpectedEnabled() {
+  // Whether this is so at the start of BB, given its end.
+  auto GetStart = [&](const BasicBlock &BB, bool Expected) {
+    for (const Instruction &I : reverse(BB))
+      Expected = isExpectedBefore(I, Expected);
+    return Expected;
+  };
+  DenseSet<const BasicBlock *> NotAtStart;
+  bool Changed;
+  do {
+    Changed = false;
+    for (const BasicBlock *BB : post_order(&F)) {
+      const bool AtEnd = none_of(successors(BB), [&](const BasicBlock *Succ) {
+        return NotAtStart.contains(Succ);
+      });
+      if (!GetStart(*BB, AtEnd))
+        Changed |= NotAtStart.insert(BB).second;
+    }
+  } while (Changed);
+  ExpectedAtEnd.clear();
+  for (const BasicBlock &BB : F)
+    if (none_of(successors(&BB), [&](const BasicBlock *Succ) {
+          return NotAtStart.contains(Succ);
+        }))
+      ExpectedAtEnd.insert(&BB);
+}
+
+bool LaneFlags::isExpectedBefore(const Instruction &I, bool After) const {
+  const auto *CB = dyn_cast<CallBase>(&I);
+  if (isa<ReturnInst>(I) || (CB && isOtherFunction(*CB)) ||
+      getAllLanesKind(I) == AllLanesKind::State)
+    return true;
+  if (isa<UnreachableInst>(I))
+    return false;
+  SmallVector<EffectOf, 2> Effects;
+  getEffects(I, Effects);
+  return After && all_of(Effects, [](const EffectOf &E) {
+           return E.Kind == LaneFlagEffect::Read;
+         });
+}
+
+/// Find the instructions before which it isn't known that all lanes are
+/// enabled.
+void LaneFlags::findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
+  analyze();
+  findExpectedEnabled();
+  for (const BasicBlock &BB : F) {
+    State S = In.lookup(&BB);
+    if (!S.IsReached)
+      continue;
+    SmallVector<const Instruction *> Unknown;
+    for (const Instruction &I : BB) {
+      if (S.IsInconsistent || S.Current.IsMasked)
+        Out.insert(&I);
+      else if (!S.Current.areAllEnabled())
+        Unknown.push_back(&I);
+      advance(I, S);
+    }
+    if (Unknown.empty())
+      continue;
+    SmallPtrSet<const Instruction *, 16> IsUnknown(llvm::from_range, Unknown);
+    bool Expected = ExpectedAtEnd.contains(&BB);
+    for (const Instruction &I : reverse(BB)) {
+      Expected = isExpectedBefore(I, Expected);
+      if (!Expected && IsUnknown.contains(&I))
+        Out.insert(&I);
+    }
+  }
+}
+
+/// Find everything that pushes something which could be a part of a recording
+/// that doesn't only consist of known instructions.
+void LaneFlags::findRecorded(SmallPtrSetImpl<const Instruction *> &Out) {
+  analyze();
+  forEachInst([&](const Instruction &I, const State &S) {
+    if (!S.IsRecording)
+      return;
+    const auto *CB = dyn_cast<CallBase>(&I);
+    const auto *Store = dyn_cast<StoreInst>(&I);
+    if (getIntrinsicID(&I) == Intrinsic::riscv_tt_push ||
+        (CB && CB->isInlineAsm()) ||
+        (Store && Store->isVolatile() &&
+         getStoreTarget(Store->getPointerOperand(), InstrBufAddress) !=
+             StoreTarget::Other))
+      Out.insert(&I);
+  });
+}
+
+/// Enable all lanes around the operations for all lanes that only compute a
+/// value, wherever that isn't known to be so already. The flags are saved on
+/// the stack for that. This is always correct, no matter which lanes are
+/// enabled there or why, as long as the stack has room, which checkState finds
+/// out. Return how many elements the stack can have at any of these operations.
+unsigned LaneFlags::enableForAllLanes() {
+  SmallPtrSet<const Instruction *, 32> NotEnabled;
+  findNotEnabled(NotEnabled);
+  auto Insert = [](Instruction &Before, Intrinsic::ID ID,
+                   ArrayRef<unsigned> Imms) {
+    IRBuilder<> B(&Before);
+    SmallVector<Value *, 2> Args;
+    for (unsigned Imm : Imms)
+      Args.push_back(B.getInt32(Imm));
+    B.CreateIntrinsic(ID, Args);
+  };
+  for (BasicBlock &BB : F) {
+    bool IsSaved = false;
+    for (Instruction &I : make_early_inc_range(BB)) {
+      const bool IsValue = getAllLanesKind(I) == AllLanesKind::Value;
+      if (IsValue && !IsSaved && NotEnabled.contains(&I)) {
+        Insert(I, Intrinsic::riscv_tt_sfp_cc_pushc, {0});
+        Insert(I, Intrinsic::riscv_tt_sfp_cc_encc, {3, 10});
+        IsSaved = true;
+        ++NumSaved;
+        continue;
+      }
+      // Everything else that could depend on the flags needs the old ones.
+      if (IsSaved && !IsValue && (I.isTerminator() || dependsOnFlags(I))) {
+        Insert(I, Intrinsic::riscv_tt_sfp_cc_popc, {0});
+        IsSaved = false;
+      }
+    }
+  }
+
+  unsigned Depth = 0;
+  analyze();
+  forEachInst([&](const Instruction &I, const State &S) {
+    if (getAllLanesKind(I) != AllLanesKind::None)
+      Depth = std::max<unsigned>(Depth, S.Stack.size());
+  });
+  return Depth;
+}
+
+bool LaneFlags::dependsOnFlags(const Instruction &I) const {
+  const auto *CB = dyn_cast<CallBase>(&I);
+  if ((CB && isOtherFunction(*CB)) || getAllLanesKind(I) != AllLanesKind::None)
+    return true;
+  SmallVector<EffectOf, 2> Effects;
+  getEffects(I, Effects, /*FindRecordings=*/true);
+  return !Effects.empty();
+}
+
+void RISCVSFPU::findNotEnabled(Function &F, uint32_t InstrBufAddress,
+                               SmallPtrSetImpl<const Instruction *> &Out) {
+  LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
+      .findNotEnabled(Out);
+}
+
+void RISCVSFPU::findRecorded(Function &F, uint32_t InstrBufAddress,
+                             SmallPtrSetImpl<const Instruction *> &Out) {
+  LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
+      .findRecorded(Out);
+}
+
+unsigned RISCVSFPU::enableForAllLanes(Function &F, uint32_t InstrBufAddress) {
+  return LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
+      .enableForAllLanes();
 }
 
 void RISCVSFPU::findMasked(Function &F, uint32_t InstrBufAddress,

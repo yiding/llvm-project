@@ -430,10 +430,26 @@ LaneFlagEffect getLaneFlagEffect(const Instruction &I,
 /// them.
 bool dependsOnLaneFlags(const CallBase &CB);
 
+/// Whether an instruction is an operation that is defined for all lanes, with a
+/// mask or without: one that only computes a value, which LLVM can move, or one
+/// that also accesses state.
+enum class AllLanesKind { None, Value, State };
+AllLanesKind getAllLanesKind(const Instruction &I);
+
+/// Whether I is an SFPU operation that is only defined under the lane flags, or
+/// assign.lv. The operations that can be used with either kind don't count.
+bool isFlagOp(const Instruction &I);
+
+/// Compute values of operations for all lanes, with a mask or without, again
+/// after calls and after SFPU code that uses the lane flags or instruction
+/// words, so that they aren't live there.
+bool sinkAllLanesOps(Function &F, uint32_t InstrBufAddress);
+
 /// Replace operations with explicit masks, and those for all lanes in the same
 /// function, by ones that depend on the lane flags, and set the flags where
-/// that is necessary. This has to be done before lowerLaneFlags. If HasError is
-/// set, don't report anything, and set it after an error.
+/// that is necessary. The function can also have operations that depend on the
+/// lane flags already. This has to be done before lowerLaneFlags. If HasError
+/// is set, don't report anything, and set it after an error.
 bool lowerMasks(Function &F, uint32_t InstrBufAddress, bool IsOptimized,
                 bool &HasError);
 
@@ -466,6 +482,22 @@ void findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,
 /// Find the instructions before which lanes may be disabled.
 void findMasked(Function &F, uint32_t InstrBufAddress,
                 SmallPtrSetImpl<const Instruction *> &Out);
+
+/// Find the instructions before which it isn't known that all lanes are
+/// enabled. Unlike findAllLanesEnabled, this expects that they are where the
+/// program uses operations for all lanes that access state.
+void findNotEnabled(Function &F, uint32_t InstrBufAddress,
+                    SmallPtrSetImpl<const Instruction *> &Out);
+
+/// Find the instructions that push something which could be a part of a
+/// recording for the replay buffer, unless all of the recording is known.
+void findRecorded(Function &F, uint32_t InstrBufAddress,
+                  SmallPtrSetImpl<const Instruction *> &Out);
+
+/// Save the lane flags and enable all lanes around operations for all lanes
+/// that are in such places, except those that access state. Return how many
+/// elements the stack for flags can have at any operation for all lanes.
+unsigned enableForAllLanes(Function &F, uint32_t InstrBufAddress);
 
 /// Replace the intrinsics that read and write registers by name by values that
 /// are fixed to these registers where that matters.

@@ -11,6 +11,17 @@
 // ones, which work on the lanes that are enabled by the lane flags. After this,
 // RISCVSFPULaneFlags treats such a function like any other.
 //
+// The function can also have operations that depend on the lane flags already,
+// for example because functions in C++ and in Rust were inlined into the same
+// one. All lanes are enabled where the program uses an operation for all lanes
+// or one with a mask. But most of these only compute a value, so LLVM can have
+// moved, merged or hoisted them to a place between changes of the flags by the
+// other code. There, the flags are saved and all lanes are enabled around them:
+//   sfppushc; sfpencc; ...; sfppopc
+// So what follows is only about flags that this pass changes itself, relative
+// to all lanes. All other operations that depend on flags or change them need
+// those as they would be without this pass.
+//
 // 1. A mask is seen as a path: a list of conditions that all have to be true,
 //    in the order in which they are written. They become nested changes of the
 //    lane flags. A mask that isn't made by one of the intrinsics, such as a
@@ -214,6 +225,12 @@ class Masks {
   const uint32_t InstrBufAddress;
   const bool IsOptimized, IsSilent;
   bool HasError = false;
+  /// Whether there is something else that changes the lane flags, or could.
+  bool HasOtherChanges = false;
+  /// Whether there are operations of C++ that depend on the lane flags.
+  bool HasFlagOps = false;
+  /// How many elements the stack can have because of these.
+  unsigned OtherDepth = 0;
   DominatorTree DT;
 
   LaneSets Sets;
@@ -235,7 +252,7 @@ class Masks {
   DenseMap<const BasicBlock *, FlagState> Entry;
 
   void report(const Instruction &I, const Twine &Msg);
-  void checkKinds();
+  bool findKinds();
   void checkModifiers();
   void checkInstructionWords();
   void removeAll();
@@ -467,25 +484,34 @@ static std::string getPlace(const Instruction &I) {
       .str();
 }
 
-/// Report an error if there are operations that depend on the lane flags.
-void Masks::checkKinds() {
-  const Instruction *Mask = nullptr, *Flags = nullptr;
+/// Find out what else is in the function. Return whether there is anything to
+/// do.
+bool Masks::findKinds() {
+  bool HasMask = false, HasAllLanes = false;
   for (const Instruction &I : instructions(F)) {
     const Intrinsic::ID ID = getIntrinsicID(&I);
-    if (!Mask && isMaskOp(ID))
-      Mask = &I;
-    if (!Flags && ID &&
-        Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp.cc."))
-      Flags = &I;
+    HasMask |= isMaskOp(ID);
+    HasAllLanes |= getAllLanesKind(I) != AllLanesKind::None;
+    HasFlagOps |= isFlagOp(I);
+    if (ID == Intrinsic::riscv_tt_sfp_assign_lv)
+      continue;
+    const LaneFlagEffect Effect = getLaneFlagEffect(I, InstrBufAddress);
+    HasOtherChanges |= isFlagOp(I) || (Effect != LaneFlagEffect::None &&
+                                       Effect != LaneFlagEffect::Read);
   }
-  if (Mask && Flags)
-    report(*Mask,
-           "an SFPU operation with a mask (" +
-               Intrinsic::getBaseName(getIntrinsicID(Mask)) +
-               ") can't be in the same function as one that depends on the "
-               "lane flags (" +
-               Intrinsic::getBaseName(getIntrinsicID(Flags)) +
-               getPlace(*Flags) + ")");
+  if (HasMask)
+    return true;
+  if (!HasAllLanes || !HasOtherChanges)
+    return false;
+  // Instruction selection handles functions with only operations for all lanes.
+  SmallPtrSet<const Instruction *, 32> NotEnabled;
+  findNotEnabled(F, InstrBufAddress, NotEnabled);
+  return any_of(instructions(F), [&](const Instruction &I) {
+    return (isFlagOp(I) &&
+            getIntrinsicID(&I) != Intrinsic::riscv_tt_sfp_assign_lv) ||
+           (getAllLanesKind(I) == AllLanesKind::Value &&
+            NotEnabled.contains(&I));
+  });
 }
 
 void Masks::checkModifiers() {
@@ -526,43 +552,61 @@ void Masks::checkModifiers() {
   }
 }
 
-/// Unknown instructions run with all lanes enabled. They can also change the
-/// flags, but not for our operations, which could be moved to other places.
+/// Operations for all lanes that access state, or use a mask for that, stay
+/// where the program has them. If lanes can be disabled there, such a function
+/// was called where it must not be. Those that only compute a value don't
+/// matter, see enableForAllLanes.
+///
+/// For stores and everything else that also exists under the lane flags, this
+/// can only be said if the function has nothing from C++. Then lanes can only
+/// be disabled by instruction words.
 void Masks::checkInstructionWords() {
   SmallPtrSet<const Instruction *, 32> Masked;
   findMasked(F, InstrBufAddress, Masked);
   if (Masked.empty())
     return;
   for (BasicBlock &BB : F) {
-    // If lanes are disabled at the start, there is an error in another block.
+    // The last change of the flags in this block, and whether an error about it
+    // was already reported.
     const Instruction *Changed = nullptr;
+    bool IsReported = false;
     for (const Instruction &I : BB) {
       const Intrinsic::ID ID = getIntrinsicID(&I);
-      const bool IsSFPUOp =
-          ID && Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp.") &&
-          ID != Intrinsic::riscv_tt_sfp_nop;
-      const auto *CB = dyn_cast<CallBase>(&I);
-      if (IsSFPUOp || I.isTerminator() || (CB && dependsOnLaneFlags(*CB))) {
-        if (Changed && Masked.contains(&I))
-          report(I, "SFPU lanes may be disabled here, because of an "
-                    "instruction word" +
-                        getPlace(*Changed) +
-                        ". In a function with masks, such instructions have to "
-                        "enable all lanes again before anything else that uses "
-                        "the SFPU");
-        Changed = nullptr;
+      const AllLanesKind Kind = getAllLanesKind(I);
+      if (Kind == AllLanesKind::State && Masked.contains(&I) && !IsReported &&
+          (HasFlagOps || !Changed)) {
+        report(I, "an SFPU operation for all lanes (" +
+                      Intrinsic::getBaseName(ID) +
+                      ") can't be used here, because lanes may be disabled" +
+                      (Changed ? " since the change of the lane flags" +
+                                     getPlace(*Changed)
+                               : ""));
+        IsReported = true;
         continue;
       }
-      switch (getLaneFlagEffect(I, InstrBufAddress)) {
-      case LaneFlagEffect::Narrow:
-      case LaneFlagEffect::Complement:
-      case LaneFlagEffect::Other:
-      case LaneFlagEffect::Pop:
+      const LaneFlagEffect Effect = getLaneFlagEffect(I, InstrBufAddress);
+      if (Effect != LaneFlagEffect::None && Effect != LaneFlagEffect::Read &&
+          Effect != LaneFlagEffect::Push &&
+          Effect != LaneFlagEffect::EnableAll) {
         Changed = &I;
-        break;
-      default:
-        break;
+        IsReported = false;
+        continue;
       }
+      const bool IsSFPUOp =
+          Kind != AllLanesKind::Value && ID &&
+          Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp.") &&
+          !makesMask(ID) && ID != Intrinsic::riscv_tt_sfp_nop;
+      const auto *CB = dyn_cast<CallBase>(&I);
+      if (HasFlagOps || !Changed || IsReported || !Masked.contains(&I) ||
+          !(IsSFPUOp || I.isTerminator() || (CB && dependsOnLaneFlags(*CB))))
+        continue;
+      report(I, "SFPU lanes may be disabled here, because of an "
+                "instruction word" +
+                    getPlace(*Changed) +
+                    ". In a function with masks, such instructions have to "
+                    "enable all lanes again before anything else that uses "
+                    "the SFPU");
+      IsReported = true;
     }
   }
 }
@@ -604,6 +648,8 @@ void Masks::splitResults() {
     default:
       continue;
     case Intrinsic::riscv_tt_sfp_assign_lv:
+      if (HasOtherChanges)
+        continue;
       // All lanes are enabled.
       II->replaceAllUsesWith(II->getArgOperand(1));
       II->eraseFromParent();
@@ -1295,6 +1341,10 @@ void Masks::sinkOperations() {
     return true;
   };
 
+  SmallPtrSet<const Instruction *, 32> NotEnabled;
+  if (HasOtherChanges)
+    findNotEnabled(F, InstrBufAddress, NotEnabled);
+
   for (BasicBlock &BB : F)
     for (Instruction &I : make_early_inc_range(reverse(BB))) {
       const Intrinsic::ID ID = getIntrinsicID(&I);
@@ -1332,6 +1382,9 @@ void Masks::sinkOperations() {
       }
       if (First == I.getNextNode())
         continue;
+      // This would be correct, but the flags have to be saved there.
+      if (!IsFree && NotEnabled.contains(First) && !NotEnabled.contains(&I))
+        continue;
 
       if (!IsFree) {
         unsigned NumResults = 0;
@@ -1359,6 +1412,8 @@ void Masks::sinkOperations() {
           continue;
       }
       I.moveBefore(First->getIterator());
+      if (!NotEnabled.contains(First))
+        NotEnabled.erase(&I);
     }
 }
 
@@ -1530,7 +1585,7 @@ void Masks::visit(const Requirement &R, ArrayRef<Requirement> Later,
   else
     popTo(S, S.size() - T.NumPops, Out);
   // There are 8 elements, and a disjunction can need two more.
-  const unsigned MaxDepth = 5;
+  const unsigned MaxDepth = OtherDepth < 5 ? std::min(6 - OtherDepth, 5u) : 1;
   for (const Condition *C : T.Conditions) {
     const unsigned Outer = GetEnabled(S.size());
     if (S.empty() ||
@@ -1566,6 +1621,11 @@ void Masks::collectRequirements(BasicBlock &BB) {
     const Intrinsic::ID ID = getIntrinsicID(&I);
     if (makesMask(ID))
       continue;
+    // These need the flags that they would have without this pass.
+    if (isFlagOp(I)) {
+      Out.push_back({&I, nullptr, LaneSets::All});
+      continue;
+    }
     if (takesMask(ID)) {
       const bool IsMerge = ID == Intrinsic::riscv_tt_sfp_mask_merge;
       Out.push_back({&I, &getMask(I.getOperand(0)),
@@ -1825,16 +1885,11 @@ void Masks::replaceOperation(IntrinsicInst &II) {
 }
 
 bool Masks::run() {
-  if (none_of(instructions(F), [](const Instruction &I) {
-        return isMaskOp(getIntrinsicID(&I));
-      }))
+  if (!findKinds())
     return false;
 
-  checkKinds();
-  if (!HasError) {
-    checkModifiers();
-    checkInstructionWords();
-  }
+  checkModifiers();
+  checkInstructionWords();
   // These have no dominators, and don't matter.
   for (BasicBlock &BB : F)
     if (!DT.isReachableFromEntry(&BB))
@@ -1878,6 +1933,9 @@ bool Masks::run() {
     sinkOperations();
     computeNeeded();
   }
+
+  if (HasOtherChanges)
+    OtherDepth = enableForAllLanes(F, InstrBufAddress);
 
   SmallVector<BasicBlock *> Blocks(RPOT.begin(), RPOT.end());
   for (BasicBlock *BB : Blocks)
