@@ -13,6 +13,7 @@
 ; CHECK-NEXT:   c                                - 'C' (Compressed Instructions).
 ; CHECK-NEXT:   conditional-cmv-fusion           - Enable branch+c.mv fusion.
 ; CHECK-NEXT:   d                                - 'D' (Double-Precision Floating-Point).
+; CHECK-NEXT:   default-soft-float-abi               - Use the integer calling convention by default, even if there are floating-point registers.
 ; CHECK-NEXT:   disable-latency-sched-heuristic  - Disable latency scheduling heuristic.
 ; CHECK-NEXT:   disable-misched-load-clustering  - Disable load clustering in the machine scheduler.
 ; CHECK-NEXT:   disable-misched-store-clustering - Disable store clustering in the machine scheduler.
@@ -76,6 +77,7 @@
 ; CHECK-NEXT:   experimental-zyhybrid            - 'Zyhybrid' (Hybrid Extension for RVI Compatibility).
 ; CHECK-NEXT:   f                                - 'F' (Single-Precision Floating-Point).
 ; CHECK-NEXT:   fix-sifive-mal-9174              - Workaround SiFive erratum MAL-9174 by disallowing overlapping source and destination for vector indexed loads.
+; CHECK-NEXT:   fixed-frm                            - Floating-point instructions always round to nearest even, and there are no frm and fflags CSRs.
 ; CHECK-NEXT:   forced-atomics                   - Assume that lock-free native-width atomics are available.
 ; CHECK-NEXT:   function-relative-jump-tables    - Use offsets from the start of the function in jump tables, so that code can be moved without its data.
 ; CHECK-NEXT:   fusion-add-load                  - Enable ADD(.UW) + load macrofusion.
@@ -110,6 +112,8 @@
 ; CHECK-NEXT:   no-amo-on-local-data                 - With forced-atomics, don't use AMO instructions on global variables and the stack, which are in memory that is private to the core and where AMOs hang.
 ; CHECK-NEXT:   no-atomic-libcalls               - With forced-atomics, report an error for atomic operations which need a __sync_* or __atomic_* function.
 ; CHECK-NEXT:   no-default-unroll                - Disable default unroll preference.
+; CHECK-NEXT:   no-fdiv-fsqrt                        - There are no floating-point division and square root instructions, and no vector estimates for them.
+; CHECK-NEXT:   no-fused-fma                         - The multiply-add instructions round the product.
 ; CHECK-NEXT:   no-sink-splat-operands           - Disable sink splat operands to enable .vx, .vf,.wx, and .wf instructions.
 ; CHECK-NEXT:   no-trailing-seq-cst-fence        - Disable trailing fence for seq-cst store.
 ; CHECK-NEXT:   optimized-nf2-segment-load-store - vlseg2eN.v and vsseg2eN.v are implemented as a wide memory op and shuffle.

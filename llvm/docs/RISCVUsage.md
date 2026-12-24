@@ -798,6 +798,40 @@ and the other operations above. They then don't act as a fence for other memory.
 Use `-no-amo-on-local-data` if a linker script puts ordinary global variables in
 memory that is shared with other cores.
 
+## Floating Point on Tenstorrent Baby Cores
+
+The cores have most of the `F` and `Zfh` instructions, but these do [not follow
+IEEE 754](https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md)
+in several ways. They are off by default for `tt-bh` and `tt-bh-tensix`, so
+floating-point operations are calls of library functions with exact results. The
+`+f` and `+zfh` features (`-march=` in Clang) enable them. What the cores lack is
+described by features which the CPUs always have:
+
+- `no-fdiv-fsqrt`: `fdiv` and `fsqrt` would hang the core. Division and square
+  root are calls of `__divsf3` and `sqrtf`, also with fast-math flags. The
+  assembler rejects the instructions.
+- `fixed-frm`: All instructions round to nearest even, no matter what their
+  rounding mode is, and there are no `frm` and `fflags` CSRs. Conversions to
+  integers still round towards zero, with a correction after `fcvt`. `floor`,
+  `ceil`, `trunc`, `round` and `lround` are library calls, while `rint`,
+  `roundeven` and `lrint` are done inline. It is an error to set another rounding
+  mode with `llvm.set.rounding`. Exceptions are never reported, so constrained
+  intrinsics with `fpexcept.strict` are accepted, but have no other effect.
+- `no-fused-fma`: `fmadd` and similar instructions round the product to 27 bits
+  before the addition. `llvm.fma` is a call of `fmaf`. The instructions are used
+  for `llvm.fmuladd`, which is what Clang makes from `a * b + c` by default, and
+  for operations with the `contract` flag.
+- `default-soft-float-abi`: The default ABI is `ilp32` with and without `F`, so
+  that objects are compatible with each other and with existing libraries.
+
+There is a difference from IEEE 754 that the compiler does not hide:
+`fadd`, `fsub`, `fmul` and the multiply-add instructions treat denormal operands
+as zero, and return zero instead of a denormal result. Constant folding and the
+library functions do not. Use the `denormal-fp-math` function attribute with
+`preserve-sign` if this matters for an optimization. `Zfh` instructions work on
+either IEEE half or `bfloat` values, depending on a bit in a CSR, and the
+compiler assumes IEEE half.
+
 ## `ebreak` on Tenstorrent Baby Cores
 
 `ebreak` pauses a baby core for a debugger. On Wormhole and Blackhole, a hardware

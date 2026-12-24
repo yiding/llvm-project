@@ -809,16 +809,20 @@ defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,
                              TuneSmallUnrollBudget,
                              TunePostRAScheduler];
 
-// Some cores also have parts of F, Zfh and V. Those are left out, as fdiv,
-// fsqrt and their vector equivalents hang the core, and float to integer
-// conversions ignore the rounding mode.
+// The cores also have parts of F and Zfh. Those can be enabled in addition. The
+// last features say what is missing, and keep the calling convention the same
+// with and without F.
 defvar TTBlackholeFeatures = !listconcat(TTBabyCommonFeatures,
                                          [Feature32Bit,
                                           FeatureStdExtZaamo,
                                           FeatureStdExtZba,
                                           FeatureStdExtZbb,
                                           FeatureVendorXTTZbkb,
-                                          FeatureTTFixEBreak]);
+                                          FeatureTTFixEBreak,
+                                          FeatureNoFDivSqrt,
+                                          FeatureFixedFRM,
+                                          FeatureNoFusedFMA,
+                                          FeatureDefaultSoftFloatABI]);
 
 def TENSTORRENT_BH : RISCVProcessorModel<"tt-bh",
                                          TTBlackholeModel,

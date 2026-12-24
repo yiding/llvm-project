@@ -261,6 +261,12 @@ StringRef riscv::getRISCVABI(const ArgList &Args, const llvm::Triple &Triple) {
   if (const Arg *A = Args.getLastArg(options::OPT_mabi_EQ))
     return A->getValue();
 
+  // The libraries for these cores don't use floating-point registers, and GCC
+  // has the same default.
+  if (const Arg *A = Args.getLastArg(options::OPT_mcpu_EQ);
+      A && llvm::RISCV::isTenstorrentBabyCore(A->getValue()))
+    return "ilp32";
+
   // 2. Choose a default based on the target architecture.
   //
   // rv32g | rv32*d -> ilp32d

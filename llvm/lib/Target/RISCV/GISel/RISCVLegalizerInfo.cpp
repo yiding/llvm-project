@@ -634,9 +634,21 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
   // FP Operations
 
   // FIXME: Support f128 for rv32 when libcall handling is able to use sret.
-  getActionDefinitionsBuilder({G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FMA, G_FSQRT,
-                               G_FMAXNUM, G_FMINNUM, G_FMAXIMUMNUM,
-                               G_FMINIMUMNUM})
+  auto AddFPOpRules = [&](LegalizeRuleSet &Rules, bool HasInst) {
+    Rules.legalFor(ST.hasStdExtF() && HasInst, {f32})
+        .legalFor(ST.hasStdExtD(), {f64})
+        .legalFor(ST.hasStdExtZfh() && HasInst, {f16});
+    // There are no functions for f16.
+    if (!HasInst)
+      Rules.minScalar(0, f32);
+    Rules.libcallFor({f32, f64}).libcallFor(ST.is64Bit(), {f128});
+  };
+  AddFPOpRules(getActionDefinitionsBuilder({G_FDIV, G_FSQRT}),
+               !ST.hasNoFDivSqrt());
+  AddFPOpRules(getActionDefinitionsBuilder(G_FMA), !ST.hasNoFusedFMA());
+
+  getActionDefinitionsBuilder({G_FADD, G_FSUB, G_FMUL, G_FMAXNUM, G_FMINNUM,
+                               G_FMAXIMUMNUM, G_FMINIMUMNUM})
       .legalFor(ST.hasStdExtF(), {f32})
       .legalFor(ST.hasStdExtD(), {f64})
       .legalFor(ST.hasStdExtZfh(), {f16})
@@ -716,10 +728,13 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
       .legalFor(ST.hasStdExtZfbfmin(), {bf16})
       .lowerFor({f32, f64, f128, bf16});
 
+  const bool HasFRM = !ST.hasFixedFRM();
   getActionDefinitionsBuilder({G_FPTOSI, G_FPTOUI})
-      .legalFor(ST.hasStdExtF(), {{sXLen, f32}})
+      .legalFor(ST.hasStdExtF() && HasFRM, {{sXLen, f32}})
       .legalFor(ST.hasStdExtD(), {{sXLen, f64}})
-      .legalFor(ST.hasStdExtZfh(), {{sXLen, f16}})
+      .legalFor(ST.hasStdExtZfh() && HasFRM, {{sXLen, f16}})
+      .customFor(ST.hasStdExtF() && !HasFRM, {{sXLen, f32}})
+      .customFor(ST.hasStdExtZfh() && !HasFRM, {{sXLen, f16}})
       .customFor(ST.is64Bit() && ST.hasStdExtF(), {{s32, f32}})
       .customFor(ST.is64Bit() && ST.hasStdExtD(), {{s32, f64}})
       .customFor(ST.is64Bit() && ST.hasStdExtZfh(), {{s32, f16}})
@@ -760,9 +775,9 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
       .lowerIf(all(isScalar(0), isScalar(1)));
 
   getActionDefinitionsBuilder({G_LROUND, G_LLROUND})
-      .legalFor(ST.hasStdExtF(), {{sXLen, f32}})
+      .legalFor(ST.hasStdExtF() && HasFRM, {{sXLen, f32}})
       .legalFor(ST.hasStdExtD(), {{sXLen, f64}})
-      .legalFor(ST.hasStdExtZfh(), {{sXLen, f16}})
+      .legalFor(ST.hasStdExtZfh() && HasFRM, {{sXLen, f16}})
       .customFor(ST.is64Bit() && ST.hasStdExtF(), {{s32, f32}})
       .customFor(ST.is64Bit() && ST.hasStdExtD(), {{s32, f64}})
       .customFor(ST.is64Bit() && ST.hasStdExtZfh(), {{s32, f16}})
@@ -811,20 +826,28 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
 
   // Without Zfa, round by converting to an integer and back, like
   // SelectionDAG does.
-  getActionDefinitionsBuilder({G_FCEIL, G_FFLOOR, G_FRINT, G_INTRINSIC_TRUNC,
-                               G_INTRINSIC_ROUND, G_INTRINSIC_ROUNDEVEN})
-      .legalFor(ST.hasStdExtZfa(), {f32})
-      .legalFor(ST.hasStdExtZfa() && ST.hasStdExtD(), {f64})
-      .legalFor(ST.hasStdExtZfa() && ST.hasStdExtZfh(), {f16})
-      .customFor(ST.hasStdExtZfh(), {f16})
-      // Without Zfh there is no fcvt.w.h, so round in f32, which f16 extends
-      // to exactly.
-      .widenScalarIf(typeIs(0, f16), changeTo(0, f32))
-      .customFor(ST.hasStdExtF(), {f32})
-      // Rounding an f64 needs an integer that can hold every value below 2^52.
-      .customFor(ST.is64Bit() && ST.hasStdExtD(), {f64})
-      .libcallFor({f32, f64})
-      .libcallFor(ST.is64Bit(), {f128});
+  auto AddRoundingRules = [&](LegalizeRuleSet &Rules, bool HasInst) {
+    Rules.legalFor(ST.hasStdExtZfa(), {f32})
+        .legalFor(ST.hasStdExtZfa() && ST.hasStdExtD(), {f64})
+        .legalFor(ST.hasStdExtZfa() && ST.hasStdExtZfh(), {f16})
+        .customFor(ST.hasStdExtZfh() && HasInst, {f16})
+        // Without Zfh there is no fcvt.w.h, so round in f32, which f16 extends
+        // to exactly.
+        .widenScalarIf(typeIs(0, f16), changeTo(0, f32))
+        .customFor(ST.hasStdExtF() && HasInst, {f32})
+        // Rounding an f64 needs an integer that can hold every value below
+        // 2^52.
+        .customFor(ST.is64Bit() && ST.hasStdExtD(), {f64})
+        .libcallFor({f32, f64})
+        .libcallFor(ST.is64Bit(), {f128});
+  };
+  AddRoundingRules(
+      getActionDefinitionsBuilder({G_FRINT, G_INTRINSIC_ROUNDEVEN}),
+      /*HasInst=*/true);
+  AddRoundingRules(
+      getActionDefinitionsBuilder(
+          {G_FCEIL, G_FFLOOR, G_INTRINSIC_TRUNC, G_INTRINSIC_ROUND}),
+      HasFRM);
 
   // G_FNEARBYINT must not raise the inexact exception, which the integer round
   // trip does, so without Zfa it has to stay a libcall.
@@ -2169,6 +2192,37 @@ static unsigned getRISCVWOpcode(unsigned Opcode) {
   }
 }
 
+/// The same as getFCVTTowardZeroFixedFRM in RISCVISelLowering.cpp.
+static void buildFCVTTowardZeroFixedFRM(Register Dst, Register Src,
+                                        bool IsSigned,
+                                        MachineIRBuilder &MIRBuilder) {
+  LLT IntTy = MIRBuilder.getMRI()->getType(Dst);
+  LLT FPTy = LLT::float32();
+  if (MIRBuilder.getMRI()->getType(Src) != FPTy)
+    Src = MIRBuilder.buildFPExt(FPTy, Src).getReg(0);
+  Src = MIRBuilder.buildFreeze(FPTy, Src).getReg(0);
+
+  auto Int = MIRBuilder
+                 .buildInstr(IsSigned ? RISCV::G_FCVT_X : RISCV::G_FCVT_XU,
+                             {IntTy}, {Src})
+                 .addImm(RISCVFPRndMode::RNE);
+  auto Rounded = IsSigned ? MIRBuilder.buildSITOFP(FPTy, Int)
+                          : MIRBuilder.buildUITOFP(FPTy, Int);
+  auto SrcAbs = MIRBuilder.buildFAbs(FPTy, Src);
+  auto RoundedAbs = IsSigned ? MIRBuilder.buildFAbs(FPTy, Rounded) : Rounded;
+  auto TooLarge =
+      MIRBuilder.buildFCmp(CmpInst::FCMP_OLT, IntTy, SrcAbs, RoundedAbs);
+  if (!IsSigned) {
+    MIRBuilder.buildSub(Dst, Int, TooLarge);
+    return;
+  }
+  auto Sign =
+      MIRBuilder.buildAShr(IntTy, Int, MIRBuilder.buildConstant(IntTy, 31));
+  auto Adjust = MIRBuilder.buildSub(
+      IntTy, MIRBuilder.buildXor(IntTy, TooLarge, Sign), Sign);
+  MIRBuilder.buildSub(Dst, Int, Adjust);
+}
+
 bool RISCVLegalizerInfo::legalizeFpRound(
     MachineInstr &MI, LegalizerHelper &Helper, MachineIRBuilder &MIRBuilder,
     LostDebugLocObserver &LocObserver) const {
@@ -2347,6 +2401,13 @@ bool RISCVLegalizerInfo::legalizeCustom(
   }
   case TargetOpcode::G_FPTOSI:
   case TargetOpcode::G_FPTOUI: {
+    if (STI.hasFixedFRM()) {
+      buildFCVTTowardZeroFixedFRM(
+          MI.getOperand(0).getReg(), MI.getOperand(1).getReg(),
+          MI.getOpcode() == TargetOpcode::G_FPTOSI, MIRBuilder);
+      MI.eraseFromParent();
+      return true;
+    }
     Helper.Observer.changingInstr(MI);
     Helper.widenScalarDst(MI, iXLen);
     MI.setDesc(MIRBuilder.getTII().get(getRISCVWOpcode(MI.getOpcode())));
@@ -2373,13 +2434,16 @@ bool RISCVLegalizerInfo::legalizeCustom(
       FCvtOp = IsSigned ? RISCV::G_FCVT_W_RV64 : RISCV::G_FCVT_WU_RV64;
     }
 
-    auto FCvt = MIRBuilder.buildInstr(FCvtOp, {iXLen}, {Src})
-                    .addImm(RISCVFPRndMode::RTZ);
+    Register FCvtReg = MRI.createGenericVirtualRegister(iXLen);
+    if (STI.hasFixedFRM())
+      buildFCVTTowardZeroFixedFRM(FCvtReg, Src, IsSigned, MIRBuilder);
+    else
+      MIRBuilder.buildInstr(FCvtOp, {FCvtReg}, {Src})
+          .addImm(RISCVFPRndMode::RTZ);
 
     // RISC-V G_FCMP results are XLen wide, and so are G_SELECT conditions.
     auto IsNaN = MIRBuilder.buildFCmp(CmpInst::FCMP_UNO, iXLen, Src, Src);
 
-    Register FCvtReg = FCvt.getReg(0);
     if (DstBits != XLen)
       FCvtReg = MIRBuilder.buildTrunc(DstTy, FCvtReg).getReg(0);
 

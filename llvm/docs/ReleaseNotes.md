@@ -503,6 +503,10 @@ Makes programs 10x faster by doing Special New Thing.
 * Atomic operations on global variables and stack objects use plain loads and
   stores for `tt-bh` and `tt-bh-tensix`, where AMO instructions on this memory
   hang the core. The new `no-amo-on-local-data` feature controls this.
+* `tt-bh` and `tt-bh-tensix` can be used with the `F` and `Zfh` extensions, whose
+  instructions differ from the standard on these cores. New features describe
+  what is missing: `no-fdiv-fsqrt`, `fixed-frm` and `no-fused-fma`. The ABI stays
+  `ilp32`.
 * `+forced-atomics` now uses AMO instructions where possible if `Zaamo` is
   available without `Zalrsc`.
 * Added `-mcpu=chipsalliance-veer-eh1` for the CHIPS Alliance VeeR EH1

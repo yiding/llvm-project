@@ -2208,6 +2208,28 @@ def FeatureTTFixEBreak
 def HasTTFixEBreak : Predicate<"Subtarget->hasTTFixEBreak()">;
 def NoTTFixEBreak : Predicate<"!Subtarget->hasTTFixEBreak()">;
 
+// Some cores have only a part of F and Zfh. These features do not enable any
+// instructions, they only say what is missing if F, Zfh or V is enabled. So far
+// they are only implemented for RV32.
+// https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/InstructionSet.md
+def FeatureNoFDivSqrt
+    : SubtargetFeature<"no-fdiv-fsqrt", "HasNoFDivSqrt", "true",
+                       "There are no floating-point division and square root "
+                       "instructions, and no vector estimates for them">;
+def FeatureFixedFRM
+    : SubtargetFeature<"fixed-frm", "HasFixedFRM", "true",
+                       "Floating-point instructions always round to nearest "
+                       "even, and there are no frm and fflags CSRs">;
+def FeatureNoFusedFMA
+    : SubtargetFeature<"no-fused-fma", "HasNoFusedFMA", "true",
+                       "The multiply-add instructions round the product">;
+
+def FeatureDefaultSoftFloatABI
+    : SubtargetFeature<"default-soft-float-abi", "HasDefaultSoftFloatABI",
+                       "true",
+                       "Use the integer calling convention by default, even if "
+                       "there are floating-point registers">;
+
 def FeatureTaggedGlobals : SubtargetFeature<"tagged-globals",
     "AllowTaggedGlobals",
     "true", "Use an instruction sequence for taking the address of a global "

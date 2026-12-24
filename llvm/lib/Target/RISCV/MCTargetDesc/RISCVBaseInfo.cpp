@@ -111,6 +111,9 @@ Expected<ABI> computeTargetABI(const MCSubtargetInfo &STI, StringRef ABIName) {
   if (TargetABI != ABI::Unknown)
     return TargetABI;
 
+  if (FeatureBits[RISCV::FeatureDefaultSoftFloatABI] && !IsRV64 && !IsRVE)
+    return ABI::ILP32;
+
   // If no explicit ABI is given, try to compute the default ABI.
   auto ISAInfo = RISCVFeatures::parseFeatureBits(STI);
   if (!ISAInfo)

@@ -207,8 +207,10 @@ void RISCVTargetInfo::getTargetDefines(const LangOptions &Opts,
 
   if (FLen) {
     Builder.defineMacro("__riscv_flen", Twine(FLen));
-    Builder.defineMacro("__riscv_fdiv");
-    Builder.defineMacro("__riscv_fsqrt");
+    if (!llvm::RISCV::isTenstorrentBabyCore(CPU)) {
+      Builder.defineMacro("__riscv_fdiv");
+      Builder.defineMacro("__riscv_fsqrt");
+    }
   }
 
   if (MinVLen) {
@@ -437,7 +439,9 @@ bool RISCVTargetInfo::handleTargetFeatures(std::vector<std::string> &Features,
   }
 
   if (ABI.empty())
-    ABI = ISAInfo->computeDefaultABI().str();
+    ABI = llvm::RISCV::isTenstorrentBabyCore(CPU)
+              ? "ilp32"
+              : ISAInfo->computeDefaultABI().str();
 
   if (ISAInfo->hasExtension("zfh") || ISAInfo->hasExtension("zhinx"))
     HasFastHalfType = true;

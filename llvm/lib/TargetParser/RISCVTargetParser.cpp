@@ -87,6 +87,8 @@ bool hasFastVectorUnalignedAccess(StringRef CPU) {
   return Info && Info->FastVectorUnalignedAccess;
 }
 
+bool isTenstorrentBabyCore(StringRef CPU) { return CPU.starts_with("tt-bh"); }
+
 bool hasValidCPUModel(StringRef CPU) { return getCPUModel(CPU).isValid(); }
 
 CPUModel getCPUModel(StringRef CPU) {

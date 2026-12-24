@@ -132,10 +132,11 @@ foreach Ext = ZfhExts in {
   defm FMUL_H : FPALU_rr_frm_m<0b0001010, "fmul.h", Ext, Commutable=1>;
 
   let SchedRW = [WriteFDiv16, ReadFDiv16, ReadFDiv16] in
-  defm FDIV_H : FPALU_rr_frm_m<0b0001110, "fdiv.h", Ext>;
+  defm FDIV_H : FPALU_rr_frm_m<0b0001110, "fdiv.h", Ext,
+                                ExtraPreds=[HasFDivSqrt]>;
 
   defm FSQRT_H : FPUnaryOp_r_frm_m<0b0101110, 0b00000, Ext, Ext.PrimaryTy,
-                                   Ext.PrimaryTy, "fsqrt.h">,
+                                   Ext.PrimaryTy, "fsqrt.h", [HasFDivSqrt]>,
                  Sched<[WriteFSqrt16, ReadFSqrt16]>;
 
   let SchedRW = [WriteFSGNJ16, ReadFSGNJ16, ReadFSGNJ16],
@@ -313,21 +314,24 @@ def : Pat<(f16 (fcopysign FPR16:$rs1, (f16 (fneg FPR16:$rs2)))),
 def : Pat<(f16 (fcopysign FPR16:$rs1, FPR32:$rs2)),
           (FSGNJ_H $rs1, (f16 (FCVT_H_S $rs2, FRM_DYN)))>;
 
+// fmuladd is only legal if these do not fuse the operations.
+foreach fma_op = [any_fma, fmuladd] in {
 // fmadd: rs1 * rs2 + rs3
-def : Pat<(f16 (any_fma FPR16:$rs1, FPR16:$rs2, FPR16:$rs3)),
+def : Pat<(f16 (fma_op FPR16:$rs1, FPR16:$rs2, FPR16:$rs3)),
           (FMADD_H $rs1, $rs2, $rs3, FRM_DYN)>;
 
 // fmsub: rs1 * rs2 - rs3
-def : Pat<(f16 (any_fma FPR16:$rs1, FPR16:$rs2, (fneg FPR16:$rs3))),
+def : Pat<(f16 (fma_op FPR16:$rs1, FPR16:$rs2, (fneg FPR16:$rs3))),
           (FMSUB_H FPR16:$rs1, FPR16:$rs2, FPR16:$rs3, FRM_DYN)>;
 
 // fnmsub: -rs1 * rs2 + rs3
-def : Pat<(f16 (any_fma (fneg FPR16:$rs1), FPR16:$rs2, FPR16:$rs3)),
+def : Pat<(f16 (fma_op (fneg FPR16:$rs1), FPR16:$rs2, FPR16:$rs3)),
           (FNMSUB_H FPR16:$rs1, FPR16:$rs2, FPR16:$rs3, FRM_DYN)>;
 
 // fnmadd: -rs1 * rs2 - rs3
-def : Pat<(f16 (any_fma (fneg FPR16:$rs1), FPR16:$rs2, (fneg FPR16:$rs3))),
+def : Pat<(f16 (fma_op (fneg FPR16:$rs1), FPR16:$rs2, (fneg FPR16:$rs3))),
           (FNMADD_H FPR16:$rs1, FPR16:$rs2, FPR16:$rs3, FRM_DYN)>;
+} // foreach fma_op
 
 // fnmadd: -(rs1 * rs2 + rs3) (the nsz flag on the FMA)
 def : Pat<(f16 (fneg (any_fma_nsz FPR16:$rs1, FPR16:$rs2, FPR16:$rs3))),

@@ -86,3 +86,8 @@
 // RUN:   | FileCheck -check-prefix=CHECK-RV64-ILP32 %s
 
 // CHECK-RV64-ILP32: error: unknown target ABI 'ilp32'
+
+// RUN: %clang --target=riscv32-unknown-elf %s -### -mcpu=tt-bh -march=rv32imf 2>&1 \
+// RUN:   | FileCheck -check-prefix=CHECK-ILP32 %s
+// RUN: %clang --target=riscv32-unknown-elf %s -### -mcpu=tt-bh -march=rv32imf \
+// RUN:   -mabi=ilp32f 2>&1 | FileCheck -check-prefix=CHECK-ILP32F %s

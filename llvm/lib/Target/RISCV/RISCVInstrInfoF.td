@@ -141,6 +141,13 @@ class ExtInfo<string suffix, string space, list<Predicate> predicates,
   ValueType IntVT = intvt;
 }
 
+// Not in RISCVFeatures.td, where "not" is unknown.
+def HasFDivSqrt
+    : Predicate<"!Subtarget->hasNoFDivSqrt()">,
+      AssemblerPredicate<(all_of (not FeatureNoFDivSqrt)),
+                         "floating-point division and square root, which this "
+                         "CPU doesn't have">;
+
 def FExt       : ExtInfo<"", "", [HasStdExtF], f32, FPR32, FPR32, ?, ?>;
 
 def ZfinxExt   : ExtInfo<"_INX", "Zfinx", [HasStdExtZfinx], f32, FPR32INX, FPR32INX, ?, ?>;
@@ -246,8 +253,10 @@ class FPALU_rr_frm<bits<7> funct7, string opcodestr, DAGOperand rty,
   let isCommutable = Commutable;
 }
 multiclass FPALU_rr_frm_m<bits<7> funct7, string opcodestr,
-                          ExtInfo Ext, bit Commutable = 0> {
-  let Predicates = Ext.Predicates, DecoderNamespace = Ext.Space in
+                          ExtInfo Ext, bit Commutable = 0,
+                          list<Predicate> ExtraPreds = []> {
+  let Predicates = !listconcat(Ext.Predicates, ExtraPreds),
+      DecoderNamespace = Ext.Space in
   def Ext.Suffix : FPALU_rr_frm<funct7, opcodestr, Ext.PrimaryTy, Commutable>;
 }
 
@@ -369,10 +378,11 @@ foreach Ext = FExts in {
   defm FMUL_S : FPALU_rr_frm_m<0b0001000, "fmul.s", Ext, Commutable=1>;
 
   let SchedRW = [WriteFDiv32, ReadFDiv32, ReadFDiv32] in
-  defm FDIV_S : FPALU_rr_frm_m<0b0001100, "fdiv.s", Ext>;
+  defm FDIV_S : FPALU_rr_frm_m<0b0001100, "fdiv.s", Ext,
+                                ExtraPreds=[HasFDivSqrt]>;
 
   defm FSQRT_S : FPUnaryOp_r_frm_m<0b0101100, 0b00000, Ext, Ext.PrimaryTy,
-                                   Ext.PrimaryTy, "fsqrt.s">,
+                                   Ext.PrimaryTy, "fsqrt.s", [HasFDivSqrt]>,
                  Sched<[WriteFSqrt32, ReadFSqrt32]>;
 
   let SchedRW = [WriteFSGNJ32, ReadFSGNJ32, ReadFSGNJ32],
@@ -602,21 +612,24 @@ let Predicates = [HasStdExtF] in {
 def : Pat<(fcopysign FPR32:$rs1, (fneg FPR32:$rs2)),
           (FSGNJN_S FPR32:$rs1, FPR32:$rs2)>;
 
+// fmuladd is only legal if these do not fuse the operations.
+foreach fma_op = [any_fma, fmuladd] in {
 // fmadd: rs1 * rs2 + rs3
-def : Pat<(any_fma FPR32:$rs1, FPR32:$rs2, FPR32:$rs3),
+def : Pat<(fma_op FPR32:$rs1, FPR32:$rs2, FPR32:$rs3),
           (FMADD_S $rs1, $rs2, $rs3, FRM_DYN)>;
 
 // fmsub: rs1 * rs2 - rs3
-def : Pat<(any_fma FPR32:$rs1, FPR32:$rs2, (fneg FPR32:$rs3)),
+def : Pat<(fma_op FPR32:$rs1, FPR32:$rs2, (fneg FPR32:$rs3)),
           (FMSUB_S FPR32:$rs1, FPR32:$rs2, FPR32:$rs3, FRM_DYN)>;
 
 // fnmsub: -rs1 * rs2 + rs3
-def : Pat<(any_fma (fneg FPR32:$rs1), FPR32:$rs2, FPR32:$rs3),
+def : Pat<(fma_op (fneg FPR32:$rs1), FPR32:$rs2, FPR32:$rs3),
           (FNMSUB_S FPR32:$rs1, FPR32:$rs2, FPR32:$rs3, FRM_DYN)>;
 
 // fnmadd: -rs1 * rs2 - rs3
-def : Pat<(any_fma (fneg FPR32:$rs1), FPR32:$rs2, (fneg FPR32:$rs3)),
+def : Pat<(fma_op (fneg FPR32:$rs1), FPR32:$rs2, (fneg FPR32:$rs3)),
           (FNMADD_S FPR32:$rs1, FPR32:$rs2, FPR32:$rs3, FRM_DYN)>;
+} // foreach fma_op
 
 // fnmadd: -(rs1 * rs2 + rs3) (the nsz flag on the FMA)
 def : Pat<(fneg (any_fma_nsz FPR32:$rs1, FPR32:$rs2, FPR32:$rs3)),

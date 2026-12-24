@@ -882,6 +882,31 @@ RISCVTargetLowering::RISCVTargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::RESET_FPMODE, MVT::Other, Custom);
   }
 
+  for (MVT VT : {MVT::f16, MVT::f32}) {
+    if (VT == MVT::f16 ? !Subtarget.hasStdExtZfhOrZhinx()
+                       : !Subtarget.hasStdExtFOrZfinx())
+      continue;
+    // There are no functions for f16, but those for f32 give the same result.
+    LegalizeAction CallAction = VT == MVT::f16 ? Promote : LibCall;
+    if (Subtarget.hasNoFDivSqrt())
+      setOperationAction(
+          {ISD::FDIV, ISD::FSQRT, ISD::STRICT_FDIV, ISD::STRICT_FSQRT}, VT,
+          CallAction);
+    if (Subtarget.hasNoFusedFMA()) {
+      setOperationAction({ISD::FMA, ISD::STRICT_FMA}, VT, CallAction);
+      setOperationAction(ISD::FMULADD, VT, Legal);
+    }
+    if (Subtarget.hasFixedFRM()) {
+      // FRINT, FROUNDEVEN and LRINT are fine.
+      setOperationAction({ISD::FCEIL, ISD::FFLOOR, ISD::FTRUNC, ISD::FROUND},
+                         VT, CallAction);
+      setOperationAction(
+          {ISD::LROUND, ISD::LLROUND, ISD::STRICT_LROUND, ISD::STRICT_LLROUND},
+          VT, VT == MVT::f16 ? Custom : LibCall);
+      setOperationAction({ISD::FP_TO_SINT, ISD::FP_TO_UINT}, XLenVT, Custom);
+    }
+  }
+
   setOperationAction({ISD::GlobalAddress, ISD::BlockAddress, ISD::ConstantPool,
                       ISD::JumpTable},
                      XLenVT, Custom);
@@ -3850,6 +3875,42 @@ static SDValue lowerINT_TO_FP(SDValue Op, SelectionDAG &DAG,
   return Op;
 }
 
+/// Convert Src to an XLen integer, rounding towards zero, on a core that
+/// ignores the rounding mode. Like the instructions, this saturates and gives
+/// the largest integer for NaN.
+static SDValue getFCVTTowardZeroFixedFRM(SDValue Src, bool IsSigned,
+                                         const SDLoc &DL, SelectionDAG &DAG,
+                                         const RISCVSubtarget &Subtarget) {
+  assert(Subtarget.hasFixedFRM() && !Subtarget.is64Bit());
+  MVT XLenVT = Subtarget.getXLenVT();
+  if (Src.getValueType() != MVT::f32)
+    Src = DAG.getNode(ISD::FP_EXTEND, DL, MVT::f32, Src);
+  Src = DAG.getFreeze(Src);
+
+  // Round to nearest, and see if the magnitude became larger. If the integer
+  // doesn't fit in the significand, Src had no fraction, and both are the same.
+  // Saturated values and NaN don't compare as smaller.
+  SDValue Int =
+      DAG.getNode(IsSigned ? RISCVISD::FCVT_X : RISCVISD::FCVT_XU, DL, XLenVT,
+                  Src, DAG.getTargetConstant(RISCVFPRndMode::RNE, DL, XLenVT));
+  SDValue Rounded = DAG.getNode(IsSigned ? ISD::SINT_TO_FP : ISD::UINT_TO_FP,
+                                DL, MVT::f32, Int);
+  SDValue SrcAbs = DAG.getNode(ISD::FABS, DL, MVT::f32, Src);
+  SDValue RoundedAbs =
+      IsSigned ? DAG.getNode(ISD::FABS, DL, MVT::f32, Rounded) : Rounded;
+  SDValue TooLarge = DAG.getSetCC(DL, XLenVT, SrcAbs, RoundedAbs, ISD::SETOLT);
+  if (!IsSigned)
+    return DAG.getNode(ISD::SUB, DL, XLenVT, Int, TooLarge);
+
+  // Move Int towards zero by TooLarge: subtract it, or -TooLarge if negative.
+  SDValue Sign =
+      DAG.getNode(ISD::SRA, DL, XLenVT, Int, DAG.getConstant(31, DL, XLenVT));
+  SDValue Adjust =
+      DAG.getNode(ISD::SUB, DL, XLenVT,
+                  DAG.getNode(ISD::XOR, DL, XLenVT, TooLarge, Sign), Sign);
+  return DAG.getNode(ISD::SUB, DL, XLenVT, Int, Adjust);
+}
+
 static SDValue lowerFP_TO_INT_SAT(SDValue Op, SelectionDAG &DAG,
                                   const RISCVSubtarget &Subtarget) {
   // RISC-V FP-to-int conversions saturate to the destination register size, but
@@ -3880,9 +3941,13 @@ static SDValue lowerFP_TO_INT_SAT(SDValue Op, SelectionDAG &DAG,
     // FIXME: Support other SatVTs by clamping before or after the conversion.
 
     SDLoc DL(Op);
-    SDValue FpToInt = DAG.getNode(
-        Opc, DL, DstVT, Src,
-        DAG.getTargetConstant(RISCVFPRndMode::RTZ, DL, Subtarget.getXLenVT()));
+    SDValue FpToInt;
+    if (Subtarget.hasFixedFRM())
+      FpToInt = getFCVTTowardZeroFixedFRM(Src, IsSigned, DL, DAG, Subtarget);
+    else
+      FpToInt = DAG.getNode(Opc, DL, DstVT, Src,
+                            DAG.getTargetConstant(RISCVFPRndMode::RTZ, DL,
+                                                  Subtarget.getXLenVT()));
 
     if (Opc == RISCVISD::FCVT_WU_RV64)
       FpToInt = DAG.getZeroExtendInReg(FpToInt, DL, MVT::i32);
@@ -3984,8 +4049,25 @@ static SDValue lowerFP_TO_INT(SDValue Op, SelectionDAG &DAG,
                        DAG.getNode(ISD::FP_EXTEND, DL, MVT::f32, SrcVal));
   }
 
+  if (Subtarget.hasFixedFRM()) {
+    SDLoc DL(Op);
+    bool IsSigned = Op.getOpcode() == ISD::FP_TO_SINT ||
+                    Op.getOpcode() == ISD::STRICT_FP_TO_SINT;
+    SDValue Res =
+        getFCVTTowardZeroFixedFRM(SrcVal, IsSigned, DL, DAG, Subtarget);
+    // Without fflags, strict operations have no other effects.
+    return IsStrict ? DAG.getMergeValues({Res, Op.getOperand(0)}, DL) : Res;
+  }
+
   // Other operations are legal.
   return Op;
+}
+
+/// Whether an instruction with this rounding mode does what it says.
+static bool isFRMSupported(RISCVFPRndMode::RoundingMode FRM,
+                           const RISCVSubtarget &Subtarget) {
+  return !Subtarget.hasFixedFRM() || FRM == RISCVFPRndMode::RNE ||
+         FRM == RISCVFPRndMode::DYN;
 }
 
 static RISCVFPRndMode::RoundingMode matchRoundingOp(unsigned Opc) {
@@ -17578,6 +17660,11 @@ SDValue RISCVTargetLowering::lowerGET_ROUNDING(SDValue Op,
   const MVT XLenVT = Subtarget.getXLenVT();
   SDLoc DL(Op);
   SDValue Chain = Op->getOperand(0);
+  if (Subtarget.hasFixedFRM())
+    return DAG.getMergeValues(
+        {DAG.getConstant(int(RoundingMode::NearestTiesToEven), DL, XLenVT),
+         Chain},
+        DL);
   SDValue SysRegNo = DAG.getTargetConstant(RISCVSysReg::frm, DL, XLenVT);
   SDVTList VTs = DAG.getVTList(XLenVT, MVT::Other);
   SDValue RM = DAG.getNode(RISCVISD::READ_CSR, DL, VTs, Chain, SysRegNo);
@@ -17609,6 +17696,16 @@ SDValue RISCVTargetLowering::lowerSET_ROUNDING(SDValue Op,
   SDLoc DL(Op);
   SDValue Chain = Op->getOperand(0);
   SDValue RMValue = Op->getOperand(1);
+  if (Subtarget.hasFixedFRM()) {
+    auto *RM = dyn_cast<ConstantSDNode>(RMValue);
+    if (!RM || RM->getZExtValue() != uint64_t(RoundingMode::NearestTiesToEven))
+      DAG.getContext()->diagnose(DiagnosticInfoUnsupported(
+          DAG.getMachineFunction().getFunction(),
+          "changing the rounding mode is not supported: this CPU always rounds "
+          "to nearest",
+          DL.getDebugLoc()));
+    return Chain;
+  }
   SDValue SysRegNo = DAG.getTargetConstant(RISCVSysReg::frm, DL, XLenVT);
 
   // Encoding used for rounding mode in RISC-V differs from that used in
@@ -23994,7 +24091,7 @@ static SDValue performFP_TO_INTCombine(SDNode *N,
 
   RISCVFPRndMode::RoundingMode FRM = matchRoundingOp(Src.getOpcode());
   // If the result is invalid, we didn't find a foldable instruction.
-  if (FRM == RISCVFPRndMode::Invalid)
+  if (FRM == RISCVFPRndMode::Invalid || !isFRMSupported(FRM, Subtarget))
     return SDValue();
 
   SDLoc DL(N);
@@ -24106,7 +24203,7 @@ static SDValue performFP_TO_INT_SATCombine(SDNode *N,
   EVT SatVT = cast<VTSDNode>(N->getOperand(1))->getVT();
 
   RISCVFPRndMode::RoundingMode FRM = matchRoundingOp(Src.getOpcode());
-  if (FRM == RISCVFPRndMode::Invalid)
+  if (FRM == RISCVFPRndMode::Invalid || !isFRMSupported(FRM, Subtarget))
     return SDValue();
 
   bool IsSigned = N->getOpcode() == ISD::FP_TO_SINT_SAT;
@@ -28906,6 +29003,15 @@ static MachineBasicBlock *emitQuietFCMP(MachineInstr &MI, MachineBasicBlock *BB,
   Register SavedFFlags = MRI.createVirtualRegister(&RISCV::GPRRegClass);
   const TargetInstrInfo &TII = *BB->getParent()->getSubtarget().getInstrInfo();
 
+  // There are no exceptions to hide without FFLAGS.
+  if (Subtarget.hasFixedFRM()) {
+    BuildMI(*BB, MI, DL, TII.get(RelOpcode), DstReg)
+        .add(MI.getOperand(1))
+        .add(MI.getOperand(2));
+    MI.eraseFromParent();
+    return BB;
+  }
+
   // Save the current FFLAGS.
   BuildMI(*BB, MI, DL, TII.get(RISCV::ReadFFLAGS), SavedFFlags);
 
@@ -31607,7 +31713,8 @@ bool RISCVTargetLowering::isFMAFasterThanFMulAndFAdd(const MachineFunction &MF,
                                                      EVT VT) const {
   EVT SVT = VT.getScalarType();
 
-  if (!SVT.isSimple())
+  // FMULADD is used instead.
+  if (!SVT.isSimple() || Subtarget.hasNoFusedFMA())
     return false;
 
   switch (SVT.getSimpleVT().SimpleTy) {

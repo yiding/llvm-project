@@ -88,6 +88,9 @@ LLVM_ABI void fillValidTuneCPUArchList(SmallVectorImpl<StringRef> &Values,
                                        bool IsRV64);
 LLVM_ABI bool hasFastScalarUnalignedAccess(StringRef CPU);
 LLVM_ABI bool hasFastVectorUnalignedAccess(StringRef CPU);
+/// Whether this is a baby core of Tenstorrent. They have a part of F, without
+/// fdiv and fsqrt, and use the integer calling convention with and without F.
+LLVM_ABI bool isTenstorrentBabyCore(StringRef CPU);
 LLVM_ABI bool hasValidCPUModel(StringRef CPU);
 LLVM_ABI CPUModel getCPUModel(StringRef CPU);
 LLVM_ABI StringRef getCPUNameFromCPUModel(const CPUModel &Model);
