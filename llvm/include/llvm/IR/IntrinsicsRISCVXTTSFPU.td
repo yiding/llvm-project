@@ -655,4 +655,140 @@ def int_riscv_tt_sfp_builtin_void
 def int_riscv_tt_sfp_tuple
     : RISCVSFPUPure<[llvm_anyvector_ty], [llvm_vararg_ty]>;
 
+//===----------------------------------------------------------------------===//
+// Masks
+//===----------------------------------------------------------------------===//
+
+// The other way to write conditions, for languages in which an assignment can't
+// depend on the lane flags. A mask is an ordinary SFPU value, <32 x i32>, and
+// true in the lanes where it isn't zero. All of these return -1 for true and 0
+// for false, so a mask can also be used as an integer. The compiler decides how
+// to get the effect with the lane flags, and only keeps a mask in a register if
+// it is needed there. See RISCVSFPUMasks.cpp.
+//
+// Functions with these use the operations for all lanes, not cc.<x>. What a
+// mask should apply to is said by mask.merge: an operation without a mask
+// computes all lanes. Those which do something else than returning a value have
+// a form with a mask. The others, like store and writeconfig, and unknown
+// instructions, for example from llvm.riscv.tt.push, run with all lanes
+// enabled.
+//
+// These calls are not merged with others in different branches, because the
+// masks would be, too, and then can't be made from comparisons anymore.
+
+// An operation that computes a mask, or uses it to choose between values.
+class RISCVSFPUMask<list<LLVMType> ret, list<LLVMType> params,
+                    list<IntrinsicProperty> props = []>
+    : RISCVSFPUPure<ret, params, !listconcat([IntrNoMerge], props)>;
+class RISCVSFPUMaskState<list<LLVMType> ret, list<LLVMType> params,
+                         list<IntrinsicProperty> props = []>
+    : RISCVSFPUState<ret, params, !listconcat([IntrNoMerge], props)>;
+
+// mask.cmp(a, b, i32 comparison) = whether the comparison is true. This has the
+// same operand as cc.cmp, which describes it.
+// mask.cmp.i(a, i32 value, i32 comparison) = the same for a constant or a value
+// that is known at run time, with any 32 bits.
+def int_riscv_tt_sfp_mask_cmp
+    : RISCVSFPUMask<[llvm_v32i32_ty],
+                    [llvm_anyvector_ty, LLVMMatchType<0>, llvm_i32_ty],
+                    SFPUImm<2, 0, 53>.Props>;
+def int_riscv_tt_sfp_mask_cmp_i
+    : RISCVSFPUMask<[llvm_v32i32_ty],
+                    [llvm_anyvector_ty, llvm_i32_ty, llvm_i32_ty],
+                    SFPUImm<2, 0, 53>.Props>;
+
+// mask.and(x, y), mask.or(x, y), mask.xor(x, y), mask.not(x)
+// mask.all() = true in all lanes
+foreach op = ["and", "or", "xor"] in
+def int_riscv_tt_sfp_mask_ # op
+    : RISCVSFPUMask<[llvm_v32i32_ty], [llvm_v32i32_ty, llvm_v32i32_ty]>;
+def int_riscv_tt_sfp_mask_not
+    : RISCVSFPUMask<[llvm_v32i32_ty], [llvm_v32i32_ty]>;
+def int_riscv_tt_sfp_mask_all : RISCVSFPUMask<[llvm_v32i32_ty], []>;
+
+// mask.merge(mask, new, old) = new in the lanes where mask is true, old in the
+// others.
+def int_riscv_tt_sfp_mask_merge
+    : RISCVSFPUMask<[llvm_anyvector_ty],
+                    [llvm_v32i32_ty, LLVMMatchType<0>, LLVMMatchType<0>]>;
+
+// Arithmetic that also returns a mask, from the same instruction if possible:
+//
+// {V, mask} mask.iadd(c, d, i32 modifier), mask.iadd.i(c, i32 immediate, i32
+// modifier): whether the result is negative (0, 2 and 1) or not negative (8, 10
+// and 9). It is c + d (0, 8), c - d (2, 10) or c + immediate (1, 9).
+// {V, mask} mask.lz(c, i32 modifier): whether c isn't zero (2) or is zero (10),
+// or the same for c without its sign bit (6, 14).
+// {V, mask} mask.exexp(c, i32 modifier): whether the result is negative (2, 3)
+// or not negative (10, 11). It is with the bias for 3 and 11.
+def int_riscv_tt_sfp_mask_iadd
+    : RISCVSFPUMask<[llvm_v32i32_ty, llvm_v32i32_ty],
+                    [llvm_v32i32_ty, llvm_v32i32_ty, llvm_i32_ty],
+                    SFPUMod<2>.Props>;
+def int_riscv_tt_sfp_mask_iadd_i
+    : RISCVSFPUMask<[llvm_v32i32_ty, llvm_v32i32_ty],
+                    [llvm_v32i32_ty, llvm_i32_ty, llvm_i32_ty],
+                    SFPUMod<2>.Props>;
+def int_riscv_tt_sfp_mask_lz
+    : RISCVSFPUMask<[llvm_v32i32_ty, llvm_v32i32_ty],
+                    [llvm_v32i32_ty, llvm_i32_ty], SFPUMod<1>.Props>;
+def int_riscv_tt_sfp_mask_exexp
+    : RISCVSFPUMask<[llvm_v32i32_ty, llvm_v32i32_ty],
+                    [llvm_v32f32_ty, llvm_i32_ty], SFPUMod<1>.Props>;
+
+// The operations that change state. They are only done in the lanes where the
+// mask is true:
+//
+// mask.store(mask, value, i32 modifier, i32 address mode, i32 offset), not for
+// modifier 10, which always stores all lanes. The counters are always changed.
+// mask.writeconfig(mask, value, i32 destination, i32 modifier) and
+// mask.writeconfig.i(mask, i32 immediate, i32 destination, i32 modifier), where
+// only the first row of the mask is used, like that of the value.
+//
+// Those below return old in the other lanes, and new random numbers are only
+// made for lanes where the mask is true:
+//
+// V mask.<x>(mask, V old, operands of <x>...)
+def int_riscv_tt_sfp_mask_store
+    : RISCVSFPUMaskState<[], [llvm_v32i32_ty, llvm_anyvector_ty, llvm_i32_ty,
+                              llvm_i32_ty, llvm_i32_ty],
+                         !listconcat(SFPUMod<2>.Props,
+                                     SFPUImm<3, 0, 7>.Props)>;
+def int_riscv_tt_sfp_mask_writeconfig
+    : RISCVSFPUMaskState<[], [llvm_v32i32_ty, llvm_anyvector_ty, llvm_i32_ty,
+                              llvm_i32_ty],
+                         !listconcat(SFPUImm<2, 0, 15>.Props,
+                                     SFPUMod<3>.Props)>;
+def int_riscv_tt_sfp_mask_writeconfig_i
+    : RISCVSFPUMaskState<[], [llvm_v32i32_ty, llvm_i32_ty, llvm_i32_ty,
+                              llvm_i32_ty],
+                         !listconcat(SFPUImm<2, 0, 15>.Props,
+                                     SFPUMod<3>.Props)>;
+def int_riscv_tt_sfp_mask_cast_rand
+    : RISCVSFPUMaskState<[llvm_v32f32_ty],
+                         [llvm_v32i32_ty, llvm_v32f32_ty, llvm_v32i32_ty,
+                          llvm_i32_ty], SFPUMod<3>.Props>;
+def int_riscv_tt_sfp_mask_stochrnd_rand
+    : RISCVSFPUMaskState<[llvm_anyvector_ty],
+                         [llvm_v32i32_ty, LLVMMatchType<0>, llvm_v32f32_ty,
+                          llvm_i32_ty, llvm_i32_ty],
+                         !listconcat(SFPUMod<3>.Props,
+                                     SFPUImm<4, 0, 3>.Props)>;
+def int_riscv_tt_sfp_mask_stochrnd_descale_rand
+    : RISCVSFPUMaskState<[llvm_v32i32_ty],
+                         [llvm_v32i32_ty, llvm_v32i32_ty, llvm_v32i32_ty,
+                          llvm_v32i32_ty, llvm_i32_ty, llvm_i32_ty],
+                         !listconcat(SFPUMod<4>.Props,
+                                     SFPUImm<5, 0, 3>.Props)>;
+def int_riscv_tt_sfp_mask_stochrnd_descale_i_rand
+    : RISCVSFPUMaskState<[llvm_v32i32_ty],
+                         [llvm_v32i32_ty, llvm_v32i32_ty, llvm_v32i32_ty,
+                          llvm_i32_ty, llvm_i32_ty, llvm_i32_ty],
+                         !listconcat(SFPUMod<4>.Props,
+                                     SFPUImm<5, 0, 3>.Props)>;
+def int_riscv_tt_sfp_mask_readconfig
+    : RISCVSFPUMaskState<[llvm_anyvector_ty],
+                         [llvm_v32i32_ty, LLVMMatchType<0>, llvm_i32_ty],
+                         SFPUImm<2, 0, 15>.Props>;
+
 } // TargetPrefix = "riscv"

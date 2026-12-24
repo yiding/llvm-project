@@ -315,9 +315,10 @@ static bool checkSFPU(Function &F, const RISCVTargetMachine &TM) {
   Changed |= Checker.removeTuples();
   const uint32_t InstrBufAddress =
       TM.getSubtarget<RISCVSubtarget>(F).getTensixInstrBufAddress();
-  Changed |= RISCVSFPU::lowerLaneFlags(F, InstrBufAddress, IsOptimized,
-                                       /*HasError=*/!IsOptimized &&
-                                           (HasError || Checker.hasError()));
+  HasError = !IsOptimized && (HasError || Checker.hasError());
+  Changed |= RISCVSFPU::lowerMasks(F, InstrBufAddress, IsOptimized, HasError);
+  Changed |=
+      RISCVSFPU::lowerLaneFlags(F, InstrBufAddress, IsOptimized, HasError);
   return RISCVSFPU::lowerNamedRegisters(F, InstrBufAddress) || Changed;
 }
 

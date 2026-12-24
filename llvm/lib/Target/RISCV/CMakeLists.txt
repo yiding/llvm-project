@@ -83,6 +83,7 @@ add_llvm_target(RISCVCodeGen
   RISCVSFPUHazards.cpp
   RISCVSFPUISel.cpp
   RISCVSFPULaneFlags.cpp
+  RISCVSFPUMasks.cpp
   RISCVSFPURegisters.cpp
   RISCVSelectionDAGInfo.cpp
   RISCVSubtarget.cpp

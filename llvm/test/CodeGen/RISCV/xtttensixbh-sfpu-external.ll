@@ -141,3 +141,48 @@ define void @elements() nounwind {
   call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %z, i32 4, i32 7, i32 6)
   ret void
 }
+
+declare void @__llvm_riscv_tt_sfp_mask_cmp_i_v32i32(ptr sret(<32 x i32>), ptr, i32, i32)
+declare void @__llvm_riscv_tt_sfp_mask_cmp_v32i32(ptr sret(<32 x i32>), ptr, ptr, i32)
+declare void @__llvm_riscv_tt_sfp_mask_and(ptr sret(<32 x i32>), ptr, ptr)
+declare void @__llvm_riscv_tt_sfp_mask_not(ptr sret(<32 x i32>), ptr)
+declare void @__llvm_riscv_tt_sfp_mask_merge_v32i32(ptr sret(<32 x i32>), ptr, ptr, ptr)
+declare void @__llvm_riscv_tt_sfp_mask_iadd(ptr sret({ <32 x i32>, <32 x i32> }), ptr, ptr, i32)
+declare void @__llvm_riscv_tt_sfp_mask_store_v32i32(ptr, ptr, i32, i32, i32)
+
+; Those with explicit masks. A mask is passed like any other vector.
+; CHECK-LABEL: masks:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpsetcc L0, 0, 0
+; CHECK-NEXT:    sfpgt L1, L0, 0, 1
+; CHECK-NEXT:    sfpmov L2, L0, 2
+; CHECK-NEXT:    sfpmov L2, L1, 0
+; CHECK-NEXT:    sfpiadd L2, L0, 0, 6
+; CHECK-NEXT:    sfpcompc
+; CHECK-NEXT:    sfpstore L1, 0, 4, 7
+; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    sfpstore L2, 2, 4, 7
+; CHECK-NEXT:    ret
+define void @masks() nounwind {
+  %a = alloca <32 x i32>
+  %b = alloca <32 x i32>
+  %x = alloca <32 x i32>
+  %y = alloca <32 x i32>
+  %xy = alloca <32 x i32>
+  %n = alloca <32 x i32>
+  %s = alloca { <32 x i32>, <32 x i32> }
+  %r = alloca <32 x i32>
+  call void @__llvm_riscv_tt_sfp_load_v32i32(ptr sret(<32 x i32>) %a, i32 4, i32 7, i32 0)
+  call void @__llvm_riscv_tt_sfp_load_v32i32(ptr sret(<32 x i32>) %b, i32 4, i32 7, i32 2)
+  call void @__llvm_riscv_tt_sfp_mask_cmp_i_v32i32(ptr sret(<32 x i32>) %x, ptr %a, i32 0, i32 16)
+  call void @__llvm_riscv_tt_sfp_mask_cmp_v32i32(ptr sret(<32 x i32>) %y, ptr %a, ptr %b, i32 48)
+  call void @__llvm_riscv_tt_sfp_mask_and(ptr sret(<32 x i32>) %xy, ptr %x, ptr %y)
+  call void @__llvm_riscv_tt_sfp_mask_iadd(ptr sret({ <32 x i32>, <32 x i32> }) %s, ptr %a, ptr %b, i32 2)
+  call void @__llvm_riscv_tt_sfp_mask_merge_v32i32(ptr sret(<32 x i32>) %r, ptr %xy, ptr %s, ptr %a)
+  call void @__llvm_riscv_tt_sfp_mask_not(ptr sret(<32 x i32>) %n, ptr %xy)
+  call void @__llvm_riscv_tt_sfp_mask_store_v32i32(ptr %n, ptr %b, i32 4, i32 7, i32 0)
+  call void @__llvm_riscv_tt_sfp_store_v32i32(ptr %r, i32 4, i32 7, i32 2)
+  ret void
+}

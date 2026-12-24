@@ -148,8 +148,8 @@ class LaneFlags {
 
   void report(const Instruction &I, const Twine &Msg);
   bool recordsNoFlags(const Instruction &Replay, uint32_t Word) const;
-  void getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out) const;
-  LaneFlagEffect getEffect(const Instruction &I) const;
+  void getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
+                  bool FindRecordings = false) const;
   bool changesFlags(const Instruction &I) const;
   bool changesFlagsBetween(const Instruction &From,
                            const Instruction &To) const;
@@ -184,8 +184,11 @@ public:
             bool IsSilent)
       : F(F), DL(F.getDataLayout()), InstrBufAddress(InstrBufAddress),
         IsOptimized(IsOptimized), IsSilent(IsSilent) {}
+  LaneFlagEffect getEffect(const Instruction &I,
+                           bool FindRecordings = false) const;
   bool run();
   void findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out);
+  void findMasked(SmallPtrSetImpl<const Instruction *> &Out);
 };
 } // namespace
 
@@ -309,9 +312,11 @@ bool LaneFlags::recordsNoFlags(const Instruction &Replay, uint32_t Word) const {
   return false;
 }
 
-/// Append the effects of all that I pushes to the coprocessor to Out.
-void LaneFlags::getEffects(const Instruction &I,
-                           SmallVectorImpl<EffectOf> &Out) const {
+/// Append the effects of all that I pushes to the coprocessor to Out. The start
+/// of a recording that doesn't matter for the flags is left out, unless
+/// FindRecordings is set.
+void LaneFlags::getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
+                           bool FindRecordings) const {
   auto Add = [&](LaneFlagEffect Effect, bool IsStackOp) {
     if (Effect != LaneFlagEffect::None)
       Out.push_back({Effect, IsStackOp && Effect != LaneFlagEffect::Push});
@@ -319,7 +324,7 @@ void LaneFlags::getEffects(const Instruction &I,
   auto AddWord = [&](uint32_t Word, uint32_t Known) {
     const uint8_t Opcode = Word >> 24;
     const LaneFlagEffect Effect = getLaneFlagEffect(Word, Known);
-    if (Effect == LaneFlagEffect::Record && Known == ~0u &&
+    if (Effect == LaneFlagEffect::Record && !FindRecordings && Known == ~0u &&
         recordsNoFlags(I, Word))
       return;
     Add(Effect, Opcode == OP_SFPPUSHC || Opcode == OP_SFPPOPC);
@@ -405,9 +410,10 @@ void LaneFlags::getEffects(const Instruction &I,
 }
 
 /// Return the effect of I if it is only one, or Unknown.
-LaneFlagEffect LaneFlags::getEffect(const Instruction &I) const {
+LaneFlagEffect LaneFlags::getEffect(const Instruction &I,
+                                    bool FindRecordings) const {
   SmallVector<EffectOf, 2> Effects;
-  getEffects(I, Effects);
+  getEffects(I, Effects, FindRecordings);
   if (Effects.empty())
     return LaneFlagEffect::None;
   return Effects.size() == 1 ? Effects[0].Kind : LaneFlagEffect::Unknown;
@@ -2001,6 +2007,20 @@ void LaneFlags::findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
   });
 }
 
+void LaneFlags::findMasked(SmallPtrSetImpl<const Instruction *> &Out) {
+  analyze();
+  forEachInst([&](const Instruction &I, const State &S) {
+    if (!S.IsInconsistent && S.Current.IsMasked)
+      Out.insert(&I);
+  });
+}
+
+void RISCVSFPU::findMasked(Function &F, uint32_t InstrBufAddress,
+                           SmallPtrSetImpl<const Instruction *> &Out) {
+  LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
+      .findMasked(Out);
+}
+
 void RISCVSFPU::findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,
                                     SmallPtrSetImpl<const Instruction *> &Out) {
   LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
@@ -2010,4 +2030,15 @@ void RISCVSFPU::findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,
 bool RISCVSFPU::lowerLaneFlags(Function &F, uint32_t InstrBufAddress,
                                bool IsOptimized, bool HasError) {
   return LaneFlags(F, InstrBufAddress, IsOptimized, HasError).run();
+}
+
+LaneFlagEffect RISCVSFPU::getLaneFlagEffect(const Instruction &I,
+                                            uint32_t InstrBufAddress) {
+  Function &F = const_cast<Function &>(*I.getFunction());
+  return LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
+      .getEffect(I, /*FindRecordings=*/true);
+}
+
+bool RISCVSFPU::dependsOnLaneFlags(const CallBase &CB) {
+  return isOtherFunction(CB);
 }

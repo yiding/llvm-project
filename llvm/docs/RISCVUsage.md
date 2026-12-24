@@ -857,6 +857,76 @@ are split into scalars unless `zvl128b` is also there.
 `<32 x float>` and `<32 x i32>` values of the SFPU intrinsics are always in SFPU
 registers. The two kinds of vectors can be used in one function.
 
+## Masks for the Tensix SFPU
+
+The SFPU of Tenstorrent's Tensix cores works on values of 32 lanes, which are
+`<32 x i32>` or `<32 x float>` in LLVM IR and stay in its eight registers. The
+hardware has a flag for each lane that disables it, and a small stack for these
+flags. There are two ways to write code that only applies to some lanes. A
+function can use one of them, after inlining.
+
+- `llvm.riscv.tt.sfp.cc.*` are the instructions that depend on the flags or
+  change them. An assignment then has to say what stays in disabled lanes. This
+  is for C++ code that is written like that.
+- `llvm.riscv.tt.sfp.mask.*` have no hidden state. A comparison returns a mask, and
+  the compiler sets the flags where a mask needs them. This is meant for other
+  languages.
+
+A mask is an ordinary value of type `<32 x i32>`, which is true in all lanes where
+it isn't zero. The intrinsics return -1 for true and 0 for false. Any value can be
+used as a mask. As with all SFPU values, only intrinsics can do something with a
+mask, while phis, `select` with a scalar condition, and functions that are inlined
+can pass it on. `and`, `xor`, `icmp` and the like are errors.
+
+| Intrinsic, without `llvm.riscv.tt.sfp.` | Result |
+| --- | --- |
+| `mask.cmp(a, b, i32 comparison)` | whether the comparison is true |
+| `mask.cmp.i(a, i32 b, i32 comparison)` | the same for one number, which does not have to be a constant |
+| `mask.and(x, y)`, `mask.or(x, y)`, `mask.xor(x, y)`, `mask.not(x)` | |
+| `mask.all()` | true in all lanes |
+| `mask.merge(mask, new, old)` | `new` where the mask is true, `old` elsewhere |
+| `mask.iadd(a, b, i32 modifier)`, `mask.iadd.i(a, i32 b, i32 modifier)` | the sum or difference, and a mask from its sign |
+| `mask.lz(a, i32 modifier)` | the number of leading zeros, and whether `a` is (not) zero |
+| `mask.exexp(a, i32 modifier)` | the exponent, and a mask from its sign |
+| `mask.store(mask, value, ...)` | the operands of `store` follow the mask |
+| `mask.writeconfig(mask, value, ...)`, `mask.writeconfig.i(mask, ...)` | the same for `writeconfig` |
+| `mask.readconfig(mask, old, ...)`, `mask.cast.rand(mask, old, ...)`, `mask.stochrnd.*rand(mask, old, ...)` | `old` where the mask is false. Those lanes do not take a new random number |
+
+A comparison is the sum of a relation: `<` (0), `>=` (1), `==` (2), `!=` (3), `>` (4)
+or `<=` (5); and of a type: unsigned (0) or signed (16) integers, sign-magnitude
+integers (32), or floating-point values (48). Integers are compared by the sign of
+their 32-bit difference, which is wrong if that overflows. The names of `mask.cmp`,
+`mask.cmp.i`, `mask.merge` and `mask.store`, among others, need a suffix for the
+type, such as `.v32i32`. `IntrinsicsRISCVXTTSFPU.td` has all details.
+
+All other operations, such as `llvm.riscv.tt.sfp.iadd`, belong to this form too.
+They compute all lanes, as far as anything can tell. This is `if (a < 0) a += b;`:
+
+```llvm
+%m = call <32 x i32> @llvm.riscv.tt.sfp.mask.cmp.i.v32i32(<32 x i32> %a, i32 0, i32 16)
+%s = call <32 x i32> @llvm.riscv.tt.sfp.iadd(<32 x i32> %a, <32 x i32> %b, i32 4)
+%r = call <32 x i32> @llvm.riscv.tt.sfp.mask.merge.v32i32(<32 x i32> %m, <32 x i32> %s, <32 x i32> %a)
+```
+
+It becomes `sfpsetcc`, `sfpiadd` and `sfpencc`. Some things are good to know:
+
+- Nested conditions are written with `mask.and`. The compiler finds out which masks
+  contain others or are their complement, and it does not matter how they are
+  written. It keeps the flags over branches and loops if all paths to a block agree,
+  and enables all lanes otherwise.
+- A mask needs a register if it is used as a value, comes from a phi or a `select`,
+  or is an exclusive or. Otherwise it is computed again where necessary, and needs
+  the operands of its comparisons. Running out of registers is an error.
+- Instructions from `llvm.riscv.tt.push` and inline assembly run with all lanes
+  enabled. If they disable lanes, they have to enable them again before the next
+  SFPU intrinsic, call or branch. This is an error otherwise, as far as the
+  compiler knows the instructions. What a `mop`, a `replay` or an `sfploadmacro`
+  runs is not known, and is expected to follow this rule. All lanes are also
+  enabled where a recording with `replay` starts, so that it doesn't get
+  instructions that belong to earlier masks. The same is true for functions that
+  are not inlined: all lanes are enabled when they are called.
+- Loops and variables need optimization, as for all SFPU code.
+
 ## `ebreak` on Tenstorrent Baby Cores
 
 `ebreak` pauses a baby core for a debugger. On Wormhole and Blackhole, a hardware

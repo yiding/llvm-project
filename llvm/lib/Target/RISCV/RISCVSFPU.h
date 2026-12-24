@@ -22,6 +22,7 @@
 
 namespace llvm {
 
+class CallBase;
 class Function;
 class Instruction;
 class IntrinsicInst;
@@ -224,6 +225,23 @@ int getStackChange(const IntrinsicInst &II);
 /// possible. Without optimization, there is only one error in each function.
 bool lowerBuiltins(Function &F, bool IsOptimized, bool &HasError);
 
+/// Return the effect of everything that the instruction I pushes to the
+/// coprocessor, or Unknown if there is more than one. This is Record for the
+/// start of every recording.
+LaneFlagEffect getLaneFlagEffect(const Instruction &I,
+                                 uint32_t InstrBufAddress);
+
+/// Whether CB calls a function that could rely on the lane flags or change
+/// them.
+bool dependsOnLaneFlags(const CallBase &CB);
+
+/// Replace operations with explicit masks, and those for all lanes in the same
+/// function, by ones that depend on the lane flags, and set the flags where
+/// that is necessary. This has to be done before lowerLaneFlags. If HasError is
+/// set, don't report anything, and set it after an error.
+bool lowerMasks(Function &F, uint32_t InstrBufAddress, bool IsOptimized,
+                bool &HasError);
+
 /// Replace conditions by instructions that set the lane flags, and check and
 /// simplify the use of the flags. Remove merges where possible, and put all
 /// operations that remain in the right order to changes of the flags. This has
@@ -263,6 +281,10 @@ RegisterUse getRegisterUse(uint32_t Word, uint32_t Known);
 /// Find the instructions before which all lanes are enabled.
 void findAllLanesEnabled(Function &F, uint32_t InstrBufAddress,
                          SmallPtrSetImpl<const Instruction *> &Out);
+
+/// Find the instructions before which lanes may be disabled.
+void findMasked(Function &F, uint32_t InstrBufAddress,
+                SmallPtrSetImpl<const Instruction *> &Out);
 
 /// Replace the intrinsics that read and write registers by name by values that
 /// are fixed to these registers where that matters.
