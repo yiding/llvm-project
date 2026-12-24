@@ -53,7 +53,8 @@ STATISTIC(NumMapped, "Number of external calls mapped to intrinsics");
 namespace {
 
 /// How a parameter or the result is passed.
-enum class PassedAs { Same, Bitcast, Memory };
+///  Elements: with other structures and arrays around the same values.
+enum class PassedAs { Same, Bitcast, Elements, Memory };
 
 /// An external function and the intrinsic it stands for.
 struct Mapping {
@@ -215,6 +216,43 @@ Error ExternalIntrinsics::parseOverloadTypes(StringRef Suffix,
   return Error::success();
 }
 
+/// Get the indices and types of all values in the structures and arrays that
+/// \p Ty consists of. Return false if there are too many.
+using Element = std::pair<SmallVector<unsigned, 2>, Type *>;
+static bool getElements(Type *Ty, SmallVectorImpl<Element> &Elements,
+                        SmallVector<unsigned, 2> Indices = {}) {
+  if (!isa<StructType, ArrayType>(Ty)) {
+    Elements.push_back({Indices, Ty});
+    return Elements.size() <= 16;
+  }
+  const uint64_t Num = isa<StructType>(Ty) ? Ty->getStructNumElements()
+                                           : Ty->getArrayNumElements();
+  if (Num > 16)
+    return false;
+  Indices.push_back(0);
+  for (uint64_t I = 0; I != Num; ++I) {
+    Indices.back() = I;
+    if (!getElements(isa<StructType>(Ty) ? Ty->getStructElementType(I)
+                                         : Ty->getArrayElementType(),
+                     Elements, Indices))
+      return false;
+  }
+  return true;
+}
+
+/// Convert \p V to a type for which getPassedAs returns PassedAs::Elements.
+static Value *convertElements(Value *V, Type *Ty, IRBuilder<> &B) {
+  SmallVector<Element> From, To;
+  getElements(V->getType(), From);
+  getElements(Ty, To);
+  Value *Result = PoisonValue::get(Ty);
+  for (auto [F, T] : zip_equal(From, To)) {
+    Value *E = F.first.empty() ? V : B.CreateExtractValue(V, F.first);
+    Result = T.first.empty() ? E : B.CreateInsertValue(Result, E, T.first);
+  }
+  return Result;
+}
+
 /// Decide how a value which the intrinsic has as \p Ty is passed as \p ExtTy.
 static std::optional<PassedAs> getPassedAs(Type *Ty, Type *ExtTy) {
   if (Ty == ExtTy)
@@ -223,6 +261,12 @@ static std::optional<PassedAs> getPassedAs(Type *Ty, Type *ExtTy) {
     return PassedAs::Memory;
   if (CastInst::castIsValid(Instruction::BitCast, ExtTy, Ty))
     return PassedAs::Bitcast;
+  if (Ty->isAggregateType() || ExtTy->isAggregateType()) {
+    SmallVector<Element> Elements, ExtElements;
+    if (getElements(Ty, Elements) && getElements(ExtTy, ExtElements) &&
+        equal(make_second_range(Elements), make_second_range(ExtElements)))
+      return PassedAs::Elements;
+  }
   return std::nullopt;
 }
 
@@ -326,6 +370,8 @@ void ExternalIntrinsics::mapCall(CallBase &CB, const Mapping &Map) {
     if (As == PassedAs::Memory) {
       auto [Ptr, Alignment] = GetMemory(ExtI);
       Args.push_back(B.CreateAlignedLoad(Ty, Ptr, Alignment));
+    } else if (As == PassedAs::Elements) {
+      Args.push_back(convertElements(CB.getArgOperand(ExtI), Ty, B));
     } else {
       Args.push_back(B.CreateBitCast(CB.getArgOperand(ExtI), Ty));
     }
@@ -338,7 +384,9 @@ void ExternalIntrinsics::mapCall(CallBase &CB, const Mapping &Map) {
     auto [Ptr, Alignment] = GetMemory(0);
     B.CreateAlignedStore(Call, Ptr, Alignment);
   } else if (!CB.getType()->isVoidTy()) {
-    Value *Result = B.CreateBitCast(Call, CB.getType());
+    Value *Result = Map.Result == PassedAs::Elements
+                        ? convertElements(Call, CB.getType(), B)
+                        : B.CreateBitCast(Call, CB.getType());
     if (Result == Call)
       Call->takeName(&CB);
     CB.replaceAllUsesWith(Result);

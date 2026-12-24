@@ -906,6 +906,8 @@ one of the ways in which C ABIs pass vectors and structures:
   external function has an additional first parameter, which points to memory for
   the result.
 - Another type of the same size, such as `i64` for `<2 x i32>`, is converted.
+- Structures and arrays can be different if they consist of the same values in the
+  same order, such as `[2 x i32]` for `{i32, i32}`, or `[1 x i32]` for `i32`.
 
 This happens in the `riscv-external-intrinsics` pass at the start of the
 optimization pipelines, so inlining and other optimizations work as for any

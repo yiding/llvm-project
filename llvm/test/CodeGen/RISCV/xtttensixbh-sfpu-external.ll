@@ -113,3 +113,31 @@ define void @flags() nounwind {
   call void @__llvm_riscv_tt_sfp_store_v32i32(ptr %a, i32 4, i32 7, i32 0)
   ret void
 }
+
+; Julia returns a structure of equal types as an array, and one with a single
+; field stays a structure or array.
+declare [2 x <32 x i32>] @__llvm_riscv_tt_sfp_swap_v32i32([1 x <32 x i32>], <32 x i32>, i32)
+declare { [1 x <32 x i32>] } @__llvm_riscv_tt_sfp_not(<32 x i32>)
+
+; CHECK-LABEL: elements:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L0, 0, 4, 7
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpswap L0, L1, 1
+; CHECK-NEXT:    sfpnot L1, L1
+; CHECK-NEXT:    sfpstore L0, 4, 4, 7
+; CHECK-NEXT:    sfpstore L1, 6, 4, 7
+; CHECK-NEXT:    ret
+define void @elements() nounwind {
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 2)
+  %s = insertvalue [1 x <32 x i32>] poison, <32 x i32> %a, 0
+  %r = call [2 x <32 x i32>] @__llvm_riscv_tt_sfp_swap_v32i32([1 x <32 x i32>] %s, <32 x i32> %b, i32 1)
+  %x = extractvalue [2 x <32 x i32>] %r, 0
+  %y = extractvalue [2 x <32 x i32>] %r, 1
+  %n = call { [1 x <32 x i32>] } @__llvm_riscv_tt_sfp_not(<32 x i32> %y)
+  %z = extractvalue { [1 x <32 x i32>] } %n, 0, 0
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %x, i32 4, i32 7, i32 4)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %z, i32 4, i32 7, i32 6)
+  ret void
+}
