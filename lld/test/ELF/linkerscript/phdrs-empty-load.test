@@ -1,0 +1,35 @@
+# REQUIRES: x86
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: llvm-mc -filetype=obj -triple=x86_64 a.s -o a.o
+
+## An empty PT_LOAD that the script asks for is kept: the empty section .data
+## then lies in a segment, as with GNU ld.
+# RUN: ld.lld -T phdrs.lds a.o -o phdrs
+# RUN: llvm-readelf -l -S phdrs | FileCheck %s
+# CHECK: .data PROGBITS 0000000000002000 {{[0-9a-f]+}} 000000
+# CHECK:      LOAD {{.*}} 0x0000000000001000
+# CHECK-NEXT: LOAD {{.*}} 0x0000000000002000 0x0000000000002000 0x000000 0x000000
+
+## Without PHDRS it is dropped.
+# RUN: ld.lld -T none.lds a.o -o none
+# RUN: llvm-readelf -l none | FileCheck --check-prefix=NONE %s
+# NONE:     LOAD {{.*}} 0x0000000000001000
+# NONE-NOT: LOAD
+
+#--- a.s
+.globl _start
+_start: ret
+
+#--- phdrs.lds
+PHDRS { text PT_LOAD; data PT_LOAD; }
+SECTIONS {
+  .text 0x1000 : { *(.text) } :text
+  .data 0x2000 : { *(.data) . = ALIGN(4); } :data
+  empty = SIZEOF(.data);
+}
+
+#--- none.lds
+SECTIONS {
+  .text 0x1000 : { *(.text) }
+  .data 0x2000 : { *(.data) . = ALIGN(4); }
+}

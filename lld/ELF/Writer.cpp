@@ -106,6 +106,9 @@ removeEmptyPTLoad(Ctx &ctx, SmallVector<std::unique_ptr<PhdrEntry>, 0> &phdrs) {
       return true;
     if (!p->firstSec)
       return false;
+    // The linker script asked for this one with PHDRS. GNU ld keeps it too.
+    if (!ctx.script->phdrsCommands.empty())
+      return true;
     uint64_t size = p->lastSec->addr + p->lastSec->size - p->firstSec->addr;
     return size != 0;
   });
