@@ -724,6 +724,16 @@ static void InitializeCPlusPlusFeatureTestMacros(const LangOptions &LangOpts,
 
   Builder.defineMacro("__cpp_template_template_args", "201611L");
 
+  // C++20 features that Tenstorrent's GCC has separate options for.
+  if (LangOpts.CPlusPlus && !LangOpts.CPlusPlus20) {
+    if (LangOpts.TTConsteval)
+      Builder.defineMacro("__cpp_consteval", "202211L");
+    if (LangOpts.TTConstinit)
+      Builder.defineMacro("__cpp_constinit", "201907L");
+    if (LangOpts.TTNTTP)
+      Builder.defineMacro("__cpp_nontype_template_parameter_class", "201806L");
+  }
+
   // C++20 features.
   if (LangOpts.CPlusPlus20) {
     Builder.defineMacro("__cpp_aggregate_paren_init", "201902L");

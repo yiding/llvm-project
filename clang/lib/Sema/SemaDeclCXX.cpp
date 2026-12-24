@@ -17183,6 +17183,9 @@ void Sema::FinalizeVarWithDestructor(VarDecl *VD, CXXRecordDecl *ClassDecl) {
   if (!VD->hasGlobalStorage() || !VD->needsDestruction(Context))
     return;
 
+  if (getLangOpts().TTNoDynInit && !VD->getDeclContext()->isDependentContext())
+    Diag(VD->getLocation(), diag::err_tt_dynamic_init) << 1 << VD;
+
   // Emit warning for non-trivial dtor in global scope (a real global,
   // class-static, function-static).
   if (!VD->hasAttr<AlwaysDestroyAttr>())

@@ -15447,6 +15447,11 @@ void Sema::CheckCompleteVariableDeclaration(VarDecl *var) {
       for (auto &it : Notes)
         Diag(it.first, it.second);
       var->setInvalidDecl();
+    } else if (GlobalStorage && getLangOpts().TTNoDynInit &&
+               !var->getDeclContext()->isDependentContext() &&
+               !checkConstInit()) {
+      Diag(var->getLocation(), diag::err_tt_dynamic_init)
+          << 0 << var << Init->getSourceRange();
     } else if (IsGlobal &&
                !getDiagnostics().isIgnored(diag::warn_global_constructor,
                                            var->getLocation())) {

@@ -311,6 +311,13 @@ void IdentifierTable::AddKeywords(const LangOptions &LangOpts) {
   if (LangOpts.IEEE128)
     AddKeyword("__ieee128", tok::kw___float128, KEYALL, LangOpts, *this);
 
+  if (!LangOpts.CPlusPlus20 && LangOpts.CPlusPlus) {
+    if (LangOpts.TTConstinit)
+      AddKeyword("constinit", tok::kw_constinit, KEYALL, LangOpts, *this);
+    if (LangOpts.TTConsteval)
+      AddKeyword("consteval", tok::kw_consteval, KEYALL, LangOpts, *this);
+  }
+
   // Add the 'import' and 'module' contextual keywords.
   get("import").setKeywordImport(true);
   get("module").setModuleKeyword(true);

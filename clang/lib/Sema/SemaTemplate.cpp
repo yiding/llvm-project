@@ -1356,7 +1356,7 @@ bool Sema::RequireStructuralType(QualType T, SourceLocation Loc) {
   // there's not much more we can say about non-scalar non-class types --
   // because we can't see functions or arrays here, those can only be language
   // extensions.
-  if (!getLangOpts().CPlusPlus20 ||
+  if ((!getLangOpts().CPlusPlus20 && !getLangOpts().TTNTTP) ||
       (!T->isScalarType() && !T->isRecordType())) {
     Diag(Loc, diag::err_template_nontype_parm_bad_type) << T;
     return true;
@@ -1496,7 +1496,7 @@ QualType Sema::CheckNonTypeTemplateParameterType(QualType T,
   if (RequireStructuralType(T, Loc))
     return QualType();
 
-  if (!getLangOpts().CPlusPlus20) {
+  if (!getLangOpts().CPlusPlus20 && !getLangOpts().TTNTTP) {
     // FIXME: Consider allowing structural types as an extension in C++17. (In
     // earlier language modes, the template argument evaluation rules are too
     // inflexible.)

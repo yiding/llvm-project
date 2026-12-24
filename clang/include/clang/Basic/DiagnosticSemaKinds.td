@@ -812,6 +812,9 @@ def warn_global_constructor : Warning<
 def warn_global_destructor : Warning<
   "declaration requires a global destructor">,
    InGroup<GlobalConstructors>, DefaultIgnore;
+def err_tt_dynamic_init : Error<
+  "dynamic %select{initialization|destruction}0 of %1 is not allowed with "
+  "'-ftt-no-dyninit'">;
 def warn_exit_time_destructor : Warning<
   "declaration requires an exit-time destructor">,
   InGroup<ExitTimeDestructors>, DefaultIgnore;

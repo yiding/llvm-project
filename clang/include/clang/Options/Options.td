@@ -4669,6 +4669,23 @@ defm char8__t : BoolFOption<"char8_t",
   NegFlag<SetFalse, [], [ClangOption], "Disable">,
   BothFlags<[], [ClangOption, CC1Option], " C++ builtin type char8_t">>,
   ShouldParseIf<cplusplus.KeyPath>;
+// Options of Tenstorrent's GCC, which allow parts of C++20 in C++17.
+def ftt_nttp : Flag<["-"], "ftt-nttp">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"Allow non-type template parameters of class and floating-point types before C++20">,
+  MarshallingInfoFlag<LangOpts<"TTNTTP">>;
+def ftt_constinit : Flag<["-"], "ftt-constinit">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"Enable the keyword 'constinit' before C++20">,
+  MarshallingInfoFlag<LangOpts<"TTConstinit">>;
+def ftt_consteval : Flag<["-"], "ftt-consteval">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"Enable the keyword 'consteval' before C++20">,
+  MarshallingInfoFlag<LangOpts<"TTConsteval">>;
+def ftt_no_dyninit : Flag<["-"], "ftt-no-dyninit">, Group<f_Group>,
+  Visibility<[ClangOption, CC1Option]>,
+  HelpText<"Reject variables with static or thread storage duration that need dynamic initialization or destruction">,
+  MarshallingInfoFlag<LangOpts<"TTNoDynInit">>;
 def fshort_wchar : Flag<["-"], "fshort-wchar">, Group<f_Group>,
   HelpText<"Force wchar_t to be a short unsigned int">;
 def fno_short_wchar : Flag<["-"], "fno-short-wchar">, Group<f_Group>,
