@@ -26,12 +26,14 @@ class CallBase;
 class Function;
 class Instruction;
 class IntrinsicInst;
+class MCCodeEmitter;
 class MCInst;
 class ScheduleDAGMutation;
 class SDLoc;
 class SDNode;
 class SDValue;
 class SelectionDAG;
+class RISCVInstrInfo;
 
 namespace RISCVSFPU {
 
@@ -94,7 +96,10 @@ const SFPUCCIntrinsicInfo *lookupSFPUCCIntrinsicByAllLanes(unsigned AllLanes);
 /// The upper eight bits of an instruction word.
 enum TensixOpcode : uint8_t {
   OP_MOP = 0x01,
+  OP_NOP = 0x02,
   OP_REPLAY = 0x04,
+  OP_SETRWC = 0x37,
+  OP_INCRWC = 0x38,
   OP_SFPLOAD = 0x70, // The first of the SFPU.
   OP_SFPLOADI = 0x71,
   OP_SFPSTORE = 0x72,
@@ -137,6 +142,55 @@ enum TensixOpcode : uint8_t {
   OP_SFPGT = 0x97,
   OP_SFPMUL24 = 0x98,
   OP_SFPARECIP = 0x99, // The last one on Blackhole.
+  OP_SETC16 = 0xb2,
+};
+
+/// An instruction word. Immediates that are only known at run time are zero.
+struct TensixWord {
+  uint32_t Bits = 0;
+  bool IsImmKnown = true;
+
+  uint8_t getOpcode() const { return Bits >> 24; }
+  unsigned getField(unsigned Pos, unsigned Width) const {
+    return Bits >> Pos & maskTrailingOnes<uint32_t>(Width);
+  }
+  bool isSFPU() const {
+    return getOpcode() >= OP_SFPLOAD && getOpcode() <= OP_SFPARECIP;
+  }
+  /// Whether this stands for other instructions, which aren't known.
+  bool isExpanded() const {
+    return getOpcode() == OP_MOP || (getOpcode() == OP_REPLAY && !(Bits & 1));
+  }
+};
+
+/// Something that is pushed to the coprocessor.
+struct Push {
+  /// The word, or nothing if it could be any instruction.
+  std::optional<TensixWord> Word;
+  /// It could be any number of unknown instructions, even none.
+  bool IsSequence = false;
+  /// The compiler was told to push this, or can't see what it is.
+  bool IsUsers = false;
+};
+
+/// Finds out what the instructions of a function push to the coprocessor.
+class PushDecoder {
+  const RISCVSubtarget &STI;
+  const RISCVInstrInfo &TII;
+  std::unique_ptr<MCCodeEmitter> Emitter;
+
+  void getInlineAsm(const MachineInstr &MI, SmallVectorImpl<Push> &Out) const;
+  bool isStoreToCoprocessor(const MachineInstr &MI) const;
+
+public:
+  explicit PushDecoder(const MachineFunction &MF);
+  ~PushDecoder();
+
+  /// Encode an SFPU instruction or pseudo-instruction, with all registers.
+  /// Return nothing if MI is something else.
+  std::optional<TensixWord> getWord(const MachineInstr &MI) const;
+  /// Append what MI pushes to Out.
+  void getPushes(const MachineInstr &MI, SmallVectorImpl<Push> &Out) const;
 };
 
 /// How an instruction changes which lanes are enabled.

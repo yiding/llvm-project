@@ -22,7 +22,10 @@
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/MC/MCCodeEmitter.h"
 #include "llvm/MC/MCInst.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/Endian.h"
 
 using namespace llvm;
 using namespace llvm::RISCVSFPU;
@@ -1752,4 +1755,105 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
     Changed |= allowReloads(MF);
   Changed |= copyFixedOperands(MF);
   return Changed;
+}
+
+PushDecoder::PushDecoder(const MachineFunction &MF)
+    : STI(MF.getSubtarget<RISCVSubtarget>()), TII(*STI.getInstrInfo()),
+      Emitter(MF.getTarget().getTarget().createMCCodeEmitter(TII,
+                                                             MF.getContext())) {
+}
+
+PushDecoder::~PushDecoder() = default;
+
+/// Encode an SFPU instruction or pseudo-instruction, with all registers. Return
+/// nothing if MI is something else.
+std::optional<TensixWord> PushDecoder::getWord(const MachineInstr &MI) const {
+  MCInst Inst;
+  if (isBaseInstr(MI.getOpcode())) {
+    Inst.setOpcode(MI.getOpcode());
+    for (const MachineOperand &MO : MI.explicit_operands())
+      Inst.addOperand(MO.isReg() ? MCOperand::createReg(MO.getReg())
+                                 : MCOperand::createImm(MO.getImm()));
+  } else if (!lowerToMCInst(MI, Inst, TII)) {
+    return std::nullopt;
+  }
+
+  TensixWord Word;
+  const MCInstrDesc &Desc = TII.get(Inst.getOpcode());
+  if (Inst.getNumOperands() != Desc.getNumOperands())
+    reportFatalInternalError(
+        "SFPU instructions: a pseudo-instruction doesn't have "
+        "the operands of its base instruction");
+  // An immediate that is only known at run time is in a register of the core.
+  Word.IsImmKnown = none_of(MI.explicit_operands(), [](const auto &MO) {
+    return MO.isReg() && RISCV::GPRRegClass.contains(MO.getReg());
+  });
+  for (const auto &[MO, Info] : zip_equal(Inst, Desc.operands()))
+    if (Info.OperandType != MCOI::OPERAND_REGISTER && MO.isReg())
+      MO = MCOperand::createImm(0);
+
+  SmallVector<char, 4> Bytes;
+  SmallVector<MCFixup, 1> Fixups;
+  Emitter->encodeInstruction(Inst, Bytes, Fixups, STI);
+  assert(Bytes.size() == 4 && Fixups.empty() && "Not an SFPU instruction");
+  // See TT_TTINSN.
+  Word.Bits = llvm::rotr(support::endian::read32le(Bytes.data()), 2);
+  return Word;
+}
+
+/// Find out what the inline assembly MI pushes.
+void PushDecoder::getInlineAsm(const MachineInstr &MI,
+                               SmallVectorImpl<Push> &Out) const {
+  SmallVector<uint32_t, 4> Words;
+  if (!parseInlineAsm(MI, Words)) {
+    Out.push_back({std::nullopt, /*IsSequence=*/true, /*IsUsers=*/true});
+    return;
+  }
+  for (uint32_t Word : Words)
+    Out.push_back({TensixWord{Word}, /*IsSequence=*/false, /*IsUsers=*/true});
+}
+
+/// Whether MI stores a word that isn't known to the instruction buffer.
+bool PushDecoder::isStoreToCoprocessor(const MachineInstr &MI) const {
+  if (!MI.mayStore() || MI.isCall() || MI.isInlineAsm())
+    return false;
+  // Every store that is made from IR has a memory operand, so this was made by
+  // something that expands a pseudo-instruction.
+  if (MI.getOpcode() == RISCV::SW && MI.memoperands_empty())
+    return true;
+  return any_of(MI.memoperands(), [&](const MachineMemOperand *MMO) {
+    if (MMO->getFlags() & MOTensixPush)
+      return true;
+    return MMO->isVolatile() && MMO->getValue() &&
+           getStoreTarget(MMO->getValue(), STI.getTensixInstrBufAddress()) ==
+               StoreTarget::InstrBuf;
+  });
+}
+
+/// Append what MI pushes to the coprocessor to Out.
+void PushDecoder::getPushes(const MachineInstr &MI,
+                            SmallVectorImpl<Push> &Out) const {
+  if (MI.isInlineAsm())
+    return getInlineAsm(MI, Out);
+  if (MI.isMetaInstruction() || MI.getOpcode() == TargetOpcode::INIT_UNDEF)
+    return;
+  if (MI.getOpcode() == RISCV::TT_TTINSN) {
+    const auto Bits = static_cast<uint32_t>(MI.getOperand(0).getImm());
+    Out.push_back({TensixWord{Bits}, /*IsSequence=*/false, /*IsUsers=*/true});
+    return;
+  }
+  if (std::optional<TensixWord> Word = getWord(MI)) {
+    Out.push_back({Word});
+    return;
+  }
+  if (isStoreToCoprocessor(MI)) {
+    Out.push_back({std::nullopt, /*IsSequence=*/false, /*IsUsers=*/true});
+    return;
+  }
+  // Don't silently ignore an instruction that should be known here.
+  for (const MachineOperand &MO : MI.explicit_operands())
+    if (MO.isReg() && RISCV::SFPRAnyRegClass.contains(MO.getReg()))
+      reportFatalInternalError(
+          Twine("SFPU instructions: no base instruction is known for ") +
+          TII.getName(MI.getOpcode()));
 }
