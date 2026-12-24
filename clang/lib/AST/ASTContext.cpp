@@ -4075,22 +4075,24 @@ QualType ASTContext::getComplexType(QualType T) const {
 
 /// getPointerType - Return the uniqued reference to the type for a pointer to
 /// the specified type.
-QualType ASTContext::getPointerType(QualType T) const {
+QualType ASTContext::getPointerType(QualType T, unsigned TTMemories) const {
   // Unique pointers, to guarantee there is only one pointer of a particular
   // structure.
   llvm::FoldingSetInsertToken Token;
-  if (PointerType *PT = PointerTypes.lookup(T, Token))
+  if (PointerType *PT = PointerTypes.lookup({T, TTMemories}, Token))
     return QualType(PT, 0);
 
   // If the pointee type isn't canonical, this won't be a canonical type either,
   // so fill in the canonical type field.
   QualType Canonical;
   if (!T.isCanonical()) {
-    Canonical = getPointerType(getCanonicalType(T));
+    Canonical = getPointerType(getCanonicalType(T), TTMemories);
 
-    assert(!PointerTypes.lookup(T, Token) && "Shouldn't be in the map!");
+    assert(!PointerTypes.lookup({T, TTMemories}, Token) &&
+           "Shouldn't be in the map!");
   }
-  auto *New = new (*this, alignof(PointerType)) PointerType(T, Canonical);
+  auto *New =
+      new (*this, alignof(PointerType)) PointerType(T, Canonical, TTMemories);
   addType(New);
   PointerTypes.insert(New, Token);
   return QualType(New, 0);
@@ -4439,8 +4441,9 @@ QualType ASTContext::getVariableArrayDecayedType(QualType type) const {
   // TODO: if we ever care about optimizing VLAs, there are no-op
   // optimizations available here.
   case Type::Pointer:
-    result = getPointerType(getVariableArrayDecayedType(
-                              cast<PointerType>(ty)->getPointeeType()));
+    result = getPointerType(
+        getVariableArrayDecayedType(cast<PointerType>(ty)->getPointeeType()),
+        cast<PointerType>(ty)->getTTMemories());
     break;
 
   case Type::LValueReference: {
@@ -14998,7 +15001,8 @@ static QualType getCommonNonSugarTypeNode(const ASTContext &Ctx, const Type *X,
   }
   case Type::Pointer: {
     const auto *PX = cast<PointerType>(X), *PY = cast<PointerType>(Y);
-    return Ctx.getPointerType(getCommonPointeeType(Ctx, PX, PY));
+    return Ctx.getPointerType(getCommonPointeeType(Ctx, PX, PY),
+                              PX->getTTMemories());
   }
   case Type::BlockPointer: {
     const auto *PX = cast<BlockPointerType>(X), *PY = cast<BlockPointerType>(Y);

@@ -410,6 +410,10 @@ void TypePrinter::printPointerBefore(const PointerType *T, raw_ostream &OS) {
   if (isa<ArrayType>(T->getPointeeType()))
     OS << '(';
   OS << '*';
+  if (T->getTTMemories() & PointerType::TTL1)
+    OS << " __attribute__((rvtt_l1_ptr))";
+  if (T->getTTMemories() & PointerType::TTReg)
+    OS << " __attribute__((rvtt_reg_ptr))";
 }
 
 void TypePrinter::printPointerAfter(const PointerType *T, raw_ostream &OS) {
@@ -1877,6 +1881,11 @@ void TypePrinter::printAttributedBefore(const AttributedType *T,
       T->getAttrKind() == attr::ObjCOwnership)
     return printBefore(T->getEquivalentType(), OS);
 
+  // The pointer type itself has these.
+  if (T->getAttrKind() == attr::RVTTL1Ptr ||
+      T->getAttrKind() == attr::RVTTRegPtr)
+    return printBefore(T->getEquivalentType(), OS);
+
   if (T->getAttrKind() == attr::ObjCKindOf)
     OS << "__kindof ";
 
@@ -1933,6 +1942,11 @@ void TypePrinter::printAttributedAfter(const AttributedType *T,
   // Prefer the macro forms of the GC and ownership qualifiers.
   if (T->getAttrKind() == attr::ObjCGC ||
       T->getAttrKind() == attr::ObjCOwnership)
+    return printAfter(T->getEquivalentType(), OS);
+
+  // The pointer type itself has these.
+  if (T->getAttrKind() == attr::RVTTL1Ptr ||
+      T->getAttrKind() == attr::RVTTRegPtr)
     return printAfter(T->getEquivalentType(), OS);
 
   // If this is a calling convention attribute, don't print the implicit CC from

@@ -1164,6 +1164,8 @@ public:
 
   void VisitPointerType(const PointerType *T) {
     AddQualType(T->getPointeeType());
+    if (unsigned TTMemories = T->getTTMemories())
+      ID.AddInteger(TTMemories);
     VisitType(T);
   }
 

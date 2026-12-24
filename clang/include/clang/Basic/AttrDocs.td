@@ -7684,6 +7684,26 @@ For more information see
 [ARM64EC ABI documentation](https://learn.microsoft.com/en-us/windows/arm/arm64ec-abi).
 }]; }
 
+def RVTTPtrDocs : Documentation {
+  let Category = DocCatType;
+  let Content = [{
+The attributes ``rvtt_l1_ptr`` and ``rvtt_reg_ptr`` say that a pointer points to
+the L1 memory or to the registers of a Tenstorrent core. They exist for
+compatibility with Tenstorrent's GCC.
+
+A pointer type with such an attribute is distinct from the type without it: it
+can be overloaded on, makes different template specializations, and has a
+different mangled name. Both types convert to each other implicitly, also below
+other pointers. The attribute does not change the generated code.
+
+.. code-block:: c++
+
+  int __attribute__((rvtt_l1_ptr)) *p;   // the pointer is attributed
+  int *__attribute__((rvtt_l1_ptr)) q;   // the same type
+  int __attribute__((rvtt_l1_ptr)) **pp; // the outer pointer is attributed
+  }];
+}
+
 def WebAssemblyExportNameDocs : Documentation {
   let Category = DocCatFunction;
   let Content = [{

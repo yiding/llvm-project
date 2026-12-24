@@ -986,6 +986,9 @@ bool ASTStructuralEquivalence::isEquivalent(
                                   cast<PointerType>(T1)->getPointeeType(),
                                   cast<PointerType>(T2)->getPointeeType()))
       return false;
+    if (cast<PointerType>(T1)->getTTMemories() !=
+        cast<PointerType>(T2)->getTTMemories())
+      return false;
     break;
 
   case Type::BlockPointer:

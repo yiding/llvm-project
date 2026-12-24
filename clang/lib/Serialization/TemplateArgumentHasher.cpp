@@ -321,6 +321,8 @@ public:
 
   void VisitPointerType(const PointerType *T) {
     AddQualType(T->getPointeeType());
+    if (unsigned TTMemories = T->getTTMemories())
+      Hash.AddInteger(TTMemories);
   }
 
   void VisitReferenceType(const ReferenceType *T) {

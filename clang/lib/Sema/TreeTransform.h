@@ -5929,9 +5929,13 @@ QualType TreeTransform<Derived>::TransformPointerType(TypeLocBuilder &TLB,
 
   if (getDerived().AlwaysRebuild() ||
       PointeeType != TL.getPointeeLoc().getType()) {
+    unsigned TTMemories = Result->castAs<PointerType>()->getTTMemories();
     Result = getDerived().RebuildPointerType(PointeeType, TL.getSigilLoc());
     if (Result.isNull())
       return QualType();
+    if (TTMemories)
+      Result =
+          SemaRef.Context.getPointerType(Result->getPointeeType(), TTMemories);
   }
 
   // Objective-C ARC can add lifetime qualifiers to the type that we're

@@ -1693,7 +1693,11 @@ public:
 
   /// Return the uniqued reference to the type for a pointer to
   /// the specified type.
-  QualType getPointerType(QualType T) const;
+  QualType getPointerType(QualType T) const { return getPointerType(T, 0); }
+
+  /// Return the uniqued reference to the type for a pointer to the specified
+  /// type with a mask of PointerType::TTMemory.
+  QualType getPointerType(QualType T, unsigned TTMemories) const;
   CanQualType getPointerType(CanQualType T) const {
     return CanQualType::CreateUnsafe(getPointerType((QualType) T));
   }

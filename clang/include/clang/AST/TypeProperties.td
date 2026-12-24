@@ -22,7 +22,11 @@ let Class = PointerType in {
     let Read = [{ node->getPointeeType() }];
   }
 
-  def : Creator<[{ return ctx.getPointerType(pointeeType); }]>;
+  def : Property<"ttMemories", UInt32> {
+    let Read = [{ node->getTTMemories() }];
+  }
+
+  def : Creator<[{ return ctx.getPointerType(pointeeType, ttMemories); }]>;
 }
 
 let Class = CountAttributedType in {

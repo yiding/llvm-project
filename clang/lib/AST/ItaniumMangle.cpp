@@ -3171,6 +3171,14 @@ void CXXNameMangler::mangleType(QualType T) {
       T = Desugared;
     } while (true);
   }
+
+  // GCC doesn't mangle rvtt_l1_ptr and rvtt_reg_ptr on a dependent type.
+  if (const auto *PT = dyn_cast<PointerType>(T);
+      PT && PT->getTTMemories() && PT->isDependentType())
+    T = Context.getASTContext().getQualifiedType(
+        Context.getASTContext().getPointerType(PT->getPointeeType()),
+        T.getQualifiers());
+
   auto [ty, quals] = T.split();
 
   bool isSubstitutable =
@@ -3188,7 +3196,16 @@ void CXXNameMangler::mangleType(QualType T) {
     // substitution at the original type.
   }
 
-  if (quals || ty->isDependentAddressSpaceType()) {
+  if (const auto *PT = dyn_cast<PointerType>(ty); PT && PT->getTTMemories()) {
+    // As in GCC, these attributes are vendor qualifiers of the pointer. They
+    // form a single component with its other qualifiers.
+    if (PT->getTTMemories() & PointerType::TTReg)
+      mangleVendorQualifier("rvtt_reg_ptr");
+    if (PT->getTTMemories() & PointerType::TTL1)
+      mangleVendorQualifier("rvtt_l1_ptr");
+    mangleQualifiers(quals);
+    mangleType(Context.getASTContext().getPointerType(PT->getPointeeType()));
+  } else if (quals || ty->isDependentAddressSpaceType()) {
     if (const DependentAddressSpaceType *DAST =
         dyn_cast<DependentAddressSpaceType>(ty)) {
       auto [Ty, Quals] = DAST->getPointeeType().split();

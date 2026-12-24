@@ -15751,7 +15751,17 @@ QualType Sema::CheckAddressOfOperand(ExprResult &OrigOp, SourceLocation OpLoc) {
 
   CheckAddressOfPackedMember(op);
 
-  return Context.getPointerType(op->getType());
+  // &*P and &P[I] still have the attributes rvtt_l1_ptr and rvtt_reg_ptr of P,
+  // as in GCC.
+  const Expr *Base = nullptr;
+  if (const auto *Deref = dyn_cast<UnaryOperator>(op);
+      Deref && Deref->getOpcode() == UO_Deref)
+    Base = Deref->getSubExpr();
+  else if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(op))
+    Base = Subscript->getBase();
+  const auto *BasePtr = Base ? Base->getType()->getAs<PointerType>() : nullptr;
+  return Context.getPointerType(op->getType(),
+                                BasePtr ? BasePtr->getTTMemories() : 0);
 }
 
 static void RecordModifiableNonNullParam(Sema &S, const Expr *Exp) {

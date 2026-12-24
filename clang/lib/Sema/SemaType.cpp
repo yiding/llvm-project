@@ -410,6 +410,8 @@ enum TypeAttrLocation {
   TAL_DeclName
 };
 
+static void handleTTMemoryDeclAttrs(TypeProcessingState &State, QualType &Type);
+
 static void
 processTypeAttrs(TypeProcessingState &state, QualType &type,
                  TypeAttrLocation TAL, const ParsedAttributesView &attrs,
@@ -5936,6 +5938,8 @@ static TypeSourceInfo *GetFullTypeForDeclarator(TypeProcessingState &state,
   if (!AreDeclaratorChunksValid)
     return Context.getTrivialTypeSourceInfo(T);
 
+  handleTTMemoryDeclAttrs(state, T);
+
   if (state.didParseHLSLParamMod() && !T->isConstantArrayType())
     T = S.HLSL().getInoutParameterType(T);
   return GetTypeSourceInfoForDeclarator(state, T, TInfo);
@@ -7582,6 +7586,45 @@ static bool HandleWebAssemblyFuncrefAttr(TypeProcessingState &State,
       S.Context.getPointerType(Pointee), QT.getQualifiers());
   QT = State.getAttributedType(A, QT, Equivalent);
   return false;
+}
+
+/// Add rvtt_l1_ptr or rvtt_reg_ptr to a pointer type. GCC accepts them on any
+/// type without a warning. On types other than pointers they do nothing here.
+static void handleTTMemoryAttr(TypeProcessingState &State, QualType &Type,
+                               ParsedAttr &PAttr) {
+  const auto *PT = Type->getAs<PointerType>();
+  if (!PT || PAttr.isInvalid())
+    return;
+
+  ASTContext &Ctx = State.getSema().Context;
+  bool IsL1 = PAttr.getKind() == ParsedAttr::AT_RVTTL1Ptr;
+  unsigned Memory = IsL1 ? PointerType::TTL1 : PointerType::TTReg;
+  if (PT->getTTMemories() & Memory)
+    return;
+
+  Attr *A =
+      IsL1 ? static_cast<Attr *>(createSimpleAttr<RVTTL1PtrAttr>(Ctx, PAttr))
+           : createSimpleAttr<RVTTRegPtrAttr>(Ctx, PAttr);
+  QualType Equivalent = Ctx.getQualifiedType(
+      Ctx.getPointerType(PT->getPointeeType(), PT->getTTMemories() | Memory),
+      Type.getQualifiers());
+  Type = State.getAttributedType(A, Type, Equivalent);
+}
+
+/// In "T attr **P", GCC applies rvtt_l1_ptr and rvtt_reg_ptr to the type of P
+/// as a whole and not to T. A function declared this way returns an ordinary
+/// pointer.
+static void handleTTMemoryDeclAttrs(TypeProcessingState &State,
+                                    QualType &Type) {
+  Declarator &D = State.getDeclarator();
+  for (ParsedAttributesView *Attrs :
+       {static_cast<ParsedAttributesView *>(
+            &D.getMutableDeclSpec().getAttributes()),
+        static_cast<ParsedAttributesView *>(&D.getAttributes())})
+    for (ParsedAttr &AL : *Attrs)
+      if (AL.getKind() == ParsedAttr::AT_RVTTL1Ptr ||
+          AL.getKind() == ParsedAttr::AT_RVTTRegPtr)
+        handleTTMemoryAttr(State, Type, AL);
 }
 
 static void HandleSwiftAttr(TypeProcessingState &State, TypeAttrLocation TAL,
@@ -9506,7 +9549,10 @@ static void processTypeAttrs(TypeProcessingState &state, QualType &type,
       if (attr.isGNUScope()) {
         assert(attr.isStandardAttributeSyntax());
         bool IsTypeAttr = attr.isTypeAttr();
-        if (TAL == TAL_DeclChunk) {
+        // GCC accepts these on types.
+        bool IsTTMemory = attr.getKind() == ParsedAttr::AT_RVTTL1Ptr ||
+                          attr.getKind() == ParsedAttr::AT_RVTTRegPtr;
+        if (TAL == TAL_DeclChunk && !IsTTMemory) {
           state.getSema().Diag(attr.getLoc(),
                                IsTypeAttr
                                    ? diag::warn_gcc_ignores_type_attr
@@ -9658,6 +9704,14 @@ static void processTypeAttrs(TypeProcessingState &state, QualType &type,
     case ParsedAttr::AT_PointerAuth:
       HandlePtrAuthQualifier(state.getSema().Context, type, attr,
                              state.getSema());
+      attr.setUsedAsTypeAttr();
+      break;
+    case ParsedAttr::AT_RVTTL1Ptr:
+    case ParsedAttr::AT_RVTTRegPtr:
+      // Elsewhere, they belong to the type of the declarator as a whole. See
+      // handleTTMemoryDeclAttrs.
+      if (TAL == TAL_DeclChunk)
+        handleTTMemoryAttr(state, type, attr);
       attr.setUsedAsTypeAttr();
       break;
     case ParsedAttr::AT_LifetimeBound:

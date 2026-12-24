@@ -1164,7 +1164,7 @@ public:
     if (pointeeType.getAsOpaquePtr() == T->getPointeeType().getAsOpaquePtr())
       return QualType(T, 0);
 
-    return Ctx.getPointerType(pointeeType);
+    return Ctx.getPointerType(pointeeType, T->getTTMemories());
   }
 
   QualType VisitBlockPointerType(const BlockPointerType *T) {

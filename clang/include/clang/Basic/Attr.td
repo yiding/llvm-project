@@ -5604,6 +5604,16 @@ def FunctionReturnThunks : InheritableAttr,
   let Documentation = [FunctionReturnThunksDocs];
 }
 
+def RVTTL1Ptr : TypeAttr, TargetSpecificAttr<TargetRISCV> {
+  let Spellings = [GCC<"rvtt_l1_ptr">];
+  let Documentation = [RVTTPtrDocs];
+}
+
+def RVTTRegPtr : TypeAttr, TargetSpecificAttr<TargetRISCV> {
+  let Spellings = [GCC<"rvtt_reg_ptr">];
+  let Documentation = [RVTTPtrDocs];
+}
+
 def WebAssemblyFuncref : TypeAttr, TargetSpecificAttr<TargetWebAssembly> {
   let Spellings = [CustomKeyword<"__funcref">];
   let Documentation = [WebAssemblyExportNameDocs];

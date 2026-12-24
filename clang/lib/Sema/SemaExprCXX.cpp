@@ -6169,7 +6169,14 @@ QualType Sema::CXXCheckConditionalOperands(ExprResult &Cond, ExprResult &LHS,
   //   that instead?
   ExprValueKind LVK = LHS.get()->getValueKind();
   ExprValueKind RVK = RHS.get()->getValueKind();
-  if (!Context.hasSameType(LTy, RTy) && LVK == RVK && LVK != VK_PRValue) {
+  // The result for pointers into different Tenstorrent memories has the
+  // attributes of both, which makes it a third type.
+  const auto *LPtr = LTy->getAs<PointerType>();
+  const auto *RPtr = RTy->getAs<PointerType>();
+  bool SameTTMemories =
+      !LPtr || !RPtr || LPtr->getTTMemories() == RPtr->getTTMemories();
+  if (!Context.hasSameType(LTy, RTy) && LVK == RVK && LVK != VK_PRValue &&
+      SameTTMemories) {
     // DerivedToBase was already handled by the class-specific case above.
     // FIXME: Should we allow ObjC conversions here?
     const ReferenceConversions AllowedConversions =
@@ -6376,6 +6383,8 @@ QualType Sema::FindCompositePointerType(SourceLocation Loc,
     /// (if any) for an array.
     /// FIXME: Store Qualifier for pointer-to-member.
     const Type *ClassOrBound;
+    /// For a pointer, a mask of PointerType::TTMemory.
+    unsigned TTMemories = 0;
 
     Step(Kind K, const Type *ClassOrBound = nullptr)
         : K(K), ClassOrBound(ClassOrBound) {}
@@ -6383,7 +6392,7 @@ QualType Sema::FindCompositePointerType(SourceLocation Loc,
       T = Ctx.getQualifiedType(T, Quals);
       switch (K) {
       case Pointer:
-        return Ctx.getPointerType(T);
+        return Ctx.getPointerType(T, TTMemories);
       case MemberPointer:
         return Ctx.getMemberPointerType(T, /*Qualifier=*/std::nullopt,
                                         ClassOrBound->getAsCXXRecordDecl());
@@ -6518,6 +6527,7 @@ QualType Sema::FindCompositePointerType(SourceLocation Loc,
       Composite1 = Ptr1->getPointeeType();
       Composite2 = Ptr2->getPointeeType();
       Steps.emplace_back(Step::Pointer);
+      Steps.back().TTMemories = Ptr1->getTTMemories() | Ptr2->getTTMemories();
       continue;
     }
 

@@ -2065,6 +2065,17 @@ protected:
     unsigned IsKindOf : 1;
   };
 
+  class PointerTypeBitfields {
+    friend class PointerType;
+
+    LLVM_PREFERRED_TYPE(TypeBitfields)
+    unsigned : NumTypeBits;
+
+    /// The Tenstorrent memories that the pointer is declared to point to, a
+    /// mask of TTMemory.
+    unsigned TTMemories : 2;
+  };
+
   class ReferenceTypeBitfields {
     friend class ReferenceType;
 
@@ -2384,6 +2395,7 @@ protected:
     BuiltinTypeBitfields BuiltinTypeBits;
     FunctionTypeBitfields FunctionTypeBits;
     ObjCObjectTypeBitfields ObjCObjectTypeBits;
+    PointerTypeBitfields PointerTypeBits;
     ReferenceTypeBitfields ReferenceTypeBits;
     KeywordWrapperBitfields KeywordWrapperBits;
     TagTypeBitfields TagTypeBits;
@@ -3409,17 +3421,30 @@ class PointerType : public Type, public llvm::FoldingSetNode {
 
   QualType PointeeType;
 
-  PointerType(QualType Pointee, QualType CanonicalPtr)
+  PointerType(QualType Pointee, QualType CanonicalPtr, unsigned TTMemories)
       : Type(Pointer, CanonicalPtr, Pointee->getDependence()),
-        PointeeType(Pointee) {}
+        PointeeType(Pointee) {
+    PointerTypeBits.TTMemories = TTMemories;
+  }
 
 public:
+  /// The attributes rvtt_l1_ptr and rvtt_reg_ptr, which can be combined. They
+  /// say which memory of a Tenstorrent core a pointer points to. As in GCC,
+  /// they make a distinct type that converts implicitly to and from the same
+  /// pointer without them, at any level of a multi-level pointer.
+  enum TTMemory : unsigned { TTL1 = 1, TTReg = 2 };
+
   QualType getPointeeType() const { return PointeeType; }
+
+  /// A mask of TTMemory, 0 for an ordinary pointer.
+  unsigned getTTMemories() const { return PointerTypeBits.TTMemories; }
 
   bool isSugared() const { return false; }
   QualType desugar() const { return QualType(this, 0); }
 
-  QualType getKey() const { return getPointeeType(); }
+  std::pair<QualType, unsigned> getKey() const {
+    return {getPointeeType(), getTTMemories()};
+  }
 
   static bool classof(const Type *T) { return T->getTypeClass() == Pointer; }
 };
