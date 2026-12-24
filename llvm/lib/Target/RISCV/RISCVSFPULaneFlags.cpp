@@ -207,7 +207,7 @@ public:
   void findAllEnabled(SmallPtrSetImpl<const Instruction *> &Out);
   void findMasked(SmallPtrSetImpl<const Instruction *> &Out);
   void findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out);
-  void findRecorded(SmallPtrSetImpl<const Instruction *> &Out);
+  void findMaybeRecorded(SmallPtrSetImpl<const Instruction *> &Out);
   unsigned enableForAllLanes();
 };
 } // namespace
@@ -2232,6 +2232,7 @@ bool LaneFlags::isExpectedBefore(const Instruction &I, bool After) const {
 /// Find the instructions before which it isn't known that all lanes are
 /// enabled.
 void LaneFlags::findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
+  findReplayed();
   analyze();
   findExpectedEnabled();
   for (const BasicBlock &BB : F) {
@@ -2258,20 +2259,16 @@ void LaneFlags::findNotEnabled(SmallPtrSetImpl<const Instruction *> &Out) {
   }
 }
 
-/// Find everything that pushes something which could be a part of a recording
-/// that doesn't only consist of known instructions.
-void LaneFlags::findRecorded(SmallPtrSetImpl<const Instruction *> &Out) {
+/// Find the instructions that could be in a recording, also in one that is
+/// executed at the same time, unless its words are known and nothing is between
+/// them. This is wider than ReplayedWords::isOnlyRecorded, which is for what
+/// certainly has no effect yet.
+void LaneFlags::findMaybeRecorded(SmallPtrSetImpl<const Instruction *> &Out) {
+  // Without findReplayed, which leaves out recordings that don't matter for the
+  // flags. They matter here if something for all lanes is in them.
   analyze();
   forEachInst([&](const Instruction &I, const State &S) {
-    if (!S.IsRecording)
-      return;
-    const auto *CB = dyn_cast<CallBase>(&I);
-    const auto *Store = dyn_cast<StoreInst>(&I);
-    if (getIntrinsicID(&I) == Intrinsic::riscv_tt_push ||
-        (CB && CB->isInlineAsm()) ||
-        (Store && Store->isVolatile() &&
-         getStoreTarget(Store->getPointerOperand(), InstrBufAddress) !=
-             StoreTarget::Other))
+    if (S.IsRecording)
       Out.insert(&I);
   });
 }
@@ -2335,10 +2332,10 @@ void RISCVSFPU::findNotEnabled(Function &F, uint32_t InstrBufAddress,
       .findNotEnabled(Out);
 }
 
-void RISCVSFPU::findRecorded(Function &F, uint32_t InstrBufAddress,
-                             SmallPtrSetImpl<const Instruction *> &Out) {
+void RISCVSFPU::findMaybeRecorded(Function &F, uint32_t InstrBufAddress,
+                                  SmallPtrSetImpl<const Instruction *> &Out) {
   LaneFlags(F, InstrBufAddress, /*IsOptimized=*/false, /*IsSilent=*/true)
-      .findRecorded(Out);
+      .findMaybeRecorded(Out);
 }
 
 unsigned RISCVSFPU::enableForAllLanes(Function &F, uint32_t InstrBufAddress) {

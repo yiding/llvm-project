@@ -1,0 +1,282 @@
+//===-- RISCVSFPUSink.cpp - Compute SFPU values where they are used -------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The operations for all lanes that only compute a value don't depend on where
+// they are. So LLVM moves them out of loops, and computes the same value only
+// once for several places. That is good within a piece of SFPU code. But a
+// kernel usually has several of them, for example in a loop over tiles, with
+// something else in between that needs the registers:
+// - A function that is not inlined, which can overwrite all of them. Values
+//   of the SFPU can't be spilled, so this would be an error.
+// - SFPU operations that depend on the lane flags, or are instruction words.
+//   These come from C++, which has its own values.
+// - Instructions that are recorded for the replay buffer. An operation between
+//   them would become a part of the recording, whose length is fixed.
+//
+// This undoes it for values that are live across such places: each use gets
+// the value from an operation after the last of them, and outside of all loops
+// that don't contain any. It stays where it is if there is nothing in between.
+// This is for values that only depend on numbers. With others, the operands
+// would be live there instead, which can be more. So those are only moved if
+// they are at a bad place, where lanes may be disabled or within a recording.
+//
+// If lanes may be disabled at the use, the operation is put before the code
+// that disabled them instead, so that this doesn't have to be undone for it.
+//
+//===----------------------------------------------------------------------===//
+
+#include "RISCVSFPU.h"
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/Statistic.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
+
+using namespace llvm;
+using namespace llvm::RISCVSFPU;
+
+#define DEBUG_TYPE "riscv-sfpu-sink"
+
+STATISTIC(NumCopies, "Number of SFPU operations copied or moved to a use");
+
+namespace {
+class Sink {
+  Function &F;
+  const uint32_t InstrBufAddress;
+  const DominatorTree DT;
+  const LoopInfo LI;
+  /// The instructions where other code needs the registers, and their blocks.
+  SmallPtrSet<const Instruction *, 32> Barriers;
+  SmallPtrSet<const BasicBlock *, 16> BlocksWithBarrier, BlocksWithCall;
+  /// The instructions that could be in a recording.
+  SmallPtrSet<const Instruction *, 16> Recorded;
+  /// The places where it isn't known that all lanes are enabled.
+  SmallPtrSet<const Instruction *, 32> NotEnabled;
+
+  static bool isCall(const Instruction &I);
+  bool isBarrier(const Instruction &I) const;
+  bool isAnyBetween(const SmallPtrSetImpl<const BasicBlock *> &Blocks,
+                    const BasicBlock &Dom, const BasicBlock &BB) const;
+  bool shouldMove(const Instruction &I) const;
+  Instruction *findPlace(Instruction &At, ArrayRef<Instruction *> Defs,
+                         Instruction *&Def) const;
+  bool visit(Instruction &I);
+
+public:
+  Sink(Function &F, uint32_t InstrBufAddress)
+      : F(F), InstrBufAddress(InstrBufAddress), DT(F), LI(DT) {}
+  bool run();
+};
+} // namespace
+
+/// Whether I is an operation of the SFPU or on its values that can be at any
+/// place, and more than once.
+static bool canCopy(const Instruction &I) {
+  if (isa<BitCastInst, ExtractValueInst>(I))
+    return isSFPUType(EVT::getEVT(I.getType(), /*HandleUnknown=*/true));
+  const auto *II = dyn_cast<IntrinsicInst>(&I);
+  return II && II->doesNotAccessMemory() &&
+         Intrinsic::getBaseName(II->getIntrinsicID())
+             .starts_with("llvm.riscv.tt.sfp.");
+}
+
+/// Whether V can be computed again anywhere without a value in a register.
+static bool isFromNumbers(const Value &V, unsigned MaxDepth = 8) {
+  // Values, masks, and pairs of values.
+  if (!V.getType()->isVectorTy() && !V.getType()->isStructTy())
+    return true;
+  const auto *I = dyn_cast<Instruction>(&V);
+  if (!I)
+    return isa<Constant>(V);
+  return MaxDepth && canCopy(*I) && all_of(I->operands(), [&](const Use &U) {
+           return isFromNumbers(*U, MaxDepth - 1);
+         });
+}
+
+/// Whether I calls a function that can overwrite all registers.
+bool Sink::isCall(const Instruction &I) {
+  const auto *CB = dyn_cast<CallBase>(&I);
+  return CB && !isa<IntrinsicInst>(CB) && !CB->isInlineAsm() &&
+         !CB->doesNotReturn();
+}
+
+bool Sink::isBarrier(const Instruction &I) const {
+  if (isCall(I))
+    return true;
+  if (Recorded.contains(&I))
+    switch (getPushedWord(I, InstrBufAddress).Kind) {
+    case PushedWord::Word:
+    case PushedWord::MaybeWord:
+    case PushedWord::Anything:
+      return true;
+    default:
+      break;
+    }
+  if (const auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    const Intrinsic::ID ID = II->getIntrinsicID();
+    if (ID == Intrinsic::riscv_tt_sfp_writelreg)
+      return true;
+    if (ID == Intrinsic::riscv_tt_sfp_readlreg)
+      // The others are constants.
+      return cast<ConstantInt>(II->getArgOperand(0))->getZExtValue() < 8;
+    if (Intrinsic::getBaseName(ID).starts_with("llvm.riscv.tt.sfp."))
+      return isFlagOp(I);
+  }
+  switch (getLaneFlagEffect(I, InstrBufAddress)) {
+  case LaneFlagEffect::None:
+  // These are mostly instructions of other units.
+  case LaneFlagEffect::Expanded:
+  case LaneFlagEffect::Unknown:
+  case LaneFlagEffect::Record:
+    return false;
+  default:
+    return true;
+  }
+}
+
+/// Whether one of Blocks is on any path from the end of Dom, which dominates
+/// BB, to the start of BB.
+bool Sink::isAnyBetween(const SmallPtrSetImpl<const BasicBlock *> &Blocks,
+                        const BasicBlock &Dom, const BasicBlock &BB) const {
+  SmallPtrSet<const BasicBlock *, 16> Seen;
+  SmallVector<const BasicBlock *, 16> Worklist(predecessors(&BB));
+  while (!Worklist.empty()) {
+    const BasicBlock *Pred = Worklist.pop_back_val();
+    if (Pred == &Dom || !DT.isReachableFromEntry(Pred) ||
+        !Seen.insert(Pred).second)
+      continue;
+    // This includes all of BB if it is in a loop.
+    if (Blocks.contains(Pred))
+      return true;
+    append_range(Worklist, predecessors(Pred));
+  }
+  return false;
+}
+
+/// Whether it is better to compute I again than to keep it across barriers.
+bool Sink::shouldMove(const Instruction &I) const {
+  return isFromNumbers(I) || NotEnabled.contains(&I) || Recorded.contains(&I);
+}
+
+/// Go back from At on the way that all paths to it have in common, up to one of
+/// Defs or a barrier. In the first case, set Def. Otherwise return the place
+/// before which to compute the value.
+Instruction *Sink::findPlace(Instruction &At, ArrayRef<Instruction *> Defs,
+                             Instruction *&Def) const {
+  Instruction *Place = &At;
+  unsigned Depth = LI.getLoopDepth(At.getParent());
+  // Whether to stop at a barrier. Go on if all lanes would have to be enabled
+  // for the operation there, but never across a call.
+  auto IsEnd = [&](bool HasCall) {
+    return HasCall || !NotEnabled.contains(Place);
+  };
+  for (Instruction *I = &At;;) {
+    while (Instruction *Prev = I->getPrevNode()) {
+      I = Prev;
+      if (is_contained(Defs, I)) {
+        Def = I;
+        return nullptr;
+      }
+      if (Barriers.contains(I)) {
+        if (IsEnd(isCall(*I)))
+          return Place;
+        Place = I;
+      }
+    }
+    BasicBlock *BB = I->getParent();
+    BasicBlock *Dom = DT.getNode(BB)->getIDom()->getBlock();
+    const bool HasBarrier = isAnyBetween(BlocksWithBarrier, *Dom, *BB);
+    if (HasBarrier && IsEnd(isAnyBetween(BlocksWithCall, *Dom, *BB)))
+      return Place;
+    I = Dom->getTerminator();
+    // This can be an invoke or callbr.
+    if (Barriers.contains(I))
+      return Place;
+    const unsigned New = LI.getLoopDepth(Dom);
+    if (HasBarrier || New < Depth)
+      Place = I;
+    Depth = std::min(Depth, New);
+  }
+}
+
+bool Sink::visit(Instruction &I) {
+  SmallVector<std::pair<Instruction *, Use *>> Uses;
+  for (Use &U : I.uses()) {
+    auto *User = cast<Instruction>(U.getUser());
+    if (auto *Phi = dyn_cast<PHINode>(User))
+      User = Phi->getIncomingBlock(U)->getTerminator();
+    if (DT.isReachableFromEntry(User->getParent()))
+      Uses.push_back({User, &U});
+  }
+  // A use can take the value from another one that dominates it.
+  llvm::stable_sort(Uses, [&](const auto &A, const auto &B) {
+    const BasicBlock *BlockA = A.first->getParent(),
+                     *BlockB = B.first->getParent();
+    if (BlockA == BlockB)
+      return A.first != B.first && A.first->comesBefore(B.first);
+    return DT.getNode(BlockA)->getDFSNumIn() <
+           DT.getNode(BlockB)->getDFSNumIn();
+  });
+
+  SmallVector<Instruction *> Defs = {&I};
+  for (auto [User, U] : Uses) {
+    Instruction *Def = nullptr;
+    if (Instruction *Place = findPlace(*User, Defs, Def)) {
+      Def = I.clone();
+      Def->insertBefore(Place->getIterator());
+      if (NotEnabled.contains(Place))
+        NotEnabled.insert(Def);
+      Defs.push_back(Def);
+      ++NumCopies;
+    }
+    U->set(Def);
+  }
+  if (I.use_empty()) {
+    NotEnabled.erase(&I);
+    I.eraseFromParent();
+  }
+  return Defs.size() > 1;
+}
+
+bool Sink::run() {
+  SmallVector<Instruction *> ToVisit;
+  if (none_of(instructions(F), canCopy))
+    return false;
+  findMaybeRecorded(F, InstrBufAddress, Recorded);
+  for (BasicBlock &BB : F) {
+    if (!DT.isReachableFromEntry(&BB))
+      continue;
+    for (Instruction &I : BB)
+      if (isBarrier(I)) {
+        Barriers.insert(&I);
+        BlocksWithBarrier.insert(&BB);
+        if (isCall(I))
+          BlocksWithCall.insert(&BB);
+      }
+  }
+  if (Barriers.empty())
+    return false;
+  DT.updateDFSNumbers();
+  findNotEnabled(F, InstrBufAddress, NotEnabled);
+  // Users first, so that the operands of what is moved can follow.
+  for (BasicBlock *BB : post_order(&F))
+    for (Instruction &I : reverse(*BB))
+      if (canCopy(I))
+        ToVisit.push_back(&I);
+  bool Changed = false;
+  for (Instruction *I : ToVisit)
+    Changed |= shouldMove(*I) && visit(*I);
+  return Changed;
+}
+
+bool RISCVSFPU::sinkAllLanesOps(Function &F, uint32_t InstrBufAddress) {
+  return Sink(F, InstrBufAddress).run();
+}

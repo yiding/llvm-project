@@ -489,10 +489,10 @@ void findMasked(Function &F, uint32_t InstrBufAddress,
 void findNotEnabled(Function &F, uint32_t InstrBufAddress,
                     SmallPtrSetImpl<const Instruction *> &Out);
 
-/// Find the instructions that push something which could be a part of a
-/// recording for the replay buffer, unless all of the recording is known.
-void findRecorded(Function &F, uint32_t InstrBufAddress,
-                  SmallPtrSetImpl<const Instruction *> &Out);
+/// Find the instructions that could be in a recording for the replay buffer,
+/// unless all of the recording is known.
+void findMaybeRecorded(Function &F, uint32_t InstrBufAddress,
+                       SmallPtrSetImpl<const Instruction *> &Out);
 
 /// Save the lane flags and enable all lanes around operations for all lanes
 /// that are in such places, except those that access state. Return how many
