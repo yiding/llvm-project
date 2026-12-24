@@ -29,6 +29,7 @@
 
 #include "RISCV.h"
 #include "RISCVSFPU.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Statistic.h"
@@ -210,13 +211,30 @@ PreservedAnalyses RISCVInlineSFPUPass::run(Module &M, ModuleAnalysisManager &) {
 PreservedAnalyses RISCVUnrollSFPUPass::run(Loop &L, LoopAnalysisManager &,
                                            LoopStandardAnalysisResults &AR,
                                            LPMUpdater &) {
-  int Change = 0;
-  for (BasicBlock *BB : L.blocks())
+  // Follow one path to each block. The sum over all blocks could be different
+  // if there are several with the same change, or if LLVM has merged some.
+  auto GetChange = [&](const BasicBlock *BB) {
+    int Change = 0;
     if (AR.LI.getLoopFor(BB) == &L)
-      for (Instruction &I : *BB)
-        if (auto *II = dyn_cast<IntrinsicInst>(&I))
+      for (const Instruction &I : *BB)
+        if (const auto *II = dyn_cast<IntrinsicInst>(&I))
           Change += RISCVSFPU::getStackChange(*II);
-  if (!Change)
+    return Change;
+  };
+  bool ChangesStack = false;
+  SmallDenseMap<const BasicBlock *, int, 16> AtBegin = {{L.getHeader(), 0}};
+  SmallVector<const BasicBlock *, 16> Worklist = {L.getHeader()};
+  while (!Worklist.empty()) {
+    const BasicBlock *BB = Worklist.pop_back_val();
+    const int AtEnd = AtBegin.lookup(BB) + GetChange(BB);
+    for (const BasicBlock *Succ : successors(BB)) {
+      if (Succ == L.getHeader())
+        ChangesStack |= AtEnd != 0;
+      else if (L.contains(Succ) && AtBegin.try_emplace(Succ, AtEnd).second)
+        Worklist.push_back(Succ);
+    }
+  }
+  if (!ChangesStack)
     return PreservedAnalyses::all();
 
   // Clang disables unrolling for all loops at -O1.
