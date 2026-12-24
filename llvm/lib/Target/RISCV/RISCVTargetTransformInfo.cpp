@@ -3342,6 +3342,15 @@ void RISCVTTIImpl::getUnrollingPreferences(
   if (L->getHeader()->getParent()->hasOptSize())
     return;
 
+  // By default the budget is 150 instructions, or 600 if unrolling simplifies
+  // the body enough. That turns loops that fill a buffer into hundreds of
+  // stores.
+  if (ST->hasSmallUnrollBudget()) {
+    UP.Threshold = 50;
+    UP.MaxPercentThresholdBoost = 100;
+    return;
+  }
+
   SmallVector<BasicBlock *, 4> ExitingBlocks;
   L->getExitingBlocks(ExitingBlocks);
   LLVM_DEBUG(dbgs() << "Loop has:\n"

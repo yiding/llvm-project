@@ -799,7 +799,9 @@ defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureNoAtomicLibcalls,
                                FeatureTrapWithEBreak];
 
+// Kernels have to share a small memory with each other and the data they work on.
 defvar TTBabyTuneFeatures = [TuneNoDefaultUnroll,
+                             TuneSmallUnrollBudget,
                              TunePostRAScheduler];
 
 // Some cores also have parts of F, Zfh and V. Those are left out, as fdiv,

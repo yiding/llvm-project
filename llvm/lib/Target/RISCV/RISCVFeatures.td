@@ -2291,6 +2291,11 @@ def TuneDLenFactor2
                       "Vector unit DLEN(data path width) is half of VLEN",
                       [], InlineIgnore>;
 
+def TuneSmallUnrollBudget
+    : RISCVTuneFeature<"small-unroll-budget", "small-unroll-budget",
+                       "no-small-unroll-budget", "HasSmallUnrollBudget", "true",
+                       "Only unroll loops completely, and if the result is small">;
+
 def TuneNoDefaultUnroll
     : RISCVTuneFeature<"no-default-unroll", "no-default-unroll",
                        "enable-default-unroll", "EnableDefaultUnroll", "false",
