@@ -467,8 +467,8 @@ define void @loop(i32 %n) nounwind {
 ; CHECK-LABEL: loop:
 ; CHECK:       # %bb.0: # %entry
 ; CHECK-NEXT:    sfploadi L0, 16384, 0
-; CHECK-NEXT:  .LBB29_1: # %body
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %body
+; CHECK-NEXT:    .ttinsn 67108995
 ; CHECK-NEXT:    sfpload L1, 0, 3, 7
 ; CHECK-NEXT:    sfpmul L2, L1, L0, 0
 ; CHECK-NEXT:    sfpadd L1, L1, L2, 0
@@ -477,8 +477,14 @@ define void @loop(i32 %n) nounwind {
 ; CHECK-NEXT:    sfpiadd L2, L1, 5, 5
 ; CHECK-NEXT:    sfpxor L2, L1
 ; CHECK-NEXT:    sfpstore L2, 64, 4, 7
+; CHECK-NEXT:    j .LBB29_3
+; CHECK-NEXT:  .LBB29_4: # %body
+; CHECK-NEXT:    # in Loop: Header=BB29_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108992
+; CHECK-NEXT:  .LBB29_3: # %body
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB29_1
+; CHECK-NEXT:    bnez a0, .LBB29_4
 ; CHECK-NEXT:  # %bb.2: # %exit
 ; CHECK-NEXT:    ret
 entry:

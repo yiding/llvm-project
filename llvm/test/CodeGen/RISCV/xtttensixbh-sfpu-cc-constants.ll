@@ -339,16 +339,22 @@ define void @loop(i32 %n) nounwind {
 ; CHECK:       # %bb.0: # %entry
 ; CHECK-NEXT:    sfpload L0, 0, 4, 7
 ; CHECK-NEXT:    sfploadi L1, 1234, 2
-; CHECK-NEXT:  .LBB6_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108963
 ; CHECK-NEXT:    sfpand L2, L0, L1, 1
 ; CHECK-NEXT:    sfpstore L2, 2, 4, 7
 ; CHECK-NEXT:    sfpsetcc L0, 0, 0
 ; CHECK-NEXT:    sfpand L2, L2, L1, 1
 ; CHECK-NEXT:    sfpencc 3, 10
 ; CHECK-NEXT:    sfpstore L2, 4, 4, 7
+; CHECK-NEXT:    j .LBB6_3
+; CHECK-NEXT:  .LBB6_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB6_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108960
+; CHECK-NEXT:  .LBB6_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB6_1
+; CHECK-NEXT:    bnez a0, .LBB6_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    ret
 entry:

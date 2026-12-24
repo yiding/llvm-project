@@ -183,13 +183,19 @@ define void @loop_invariant(i32 %n) nounwind {
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L1, 0, 4, 7
 ; CHECK-NEXT:    sfpload L0, 2, 4, 7
-; CHECK-NEXT:  .LBB5_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108915
 ; CHECK-NEXT:    sfpsetcc L1, 0, 0
 ; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
 ; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    j .LBB5_3
+; CHECK-NEXT:  .LBB5_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB5_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108912
+; CHECK-NEXT:  .LBB5_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB5_1
+; CHECK-NEXT:    bnez a0, .LBB5_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    sfpstore L0, 4, 4, 7
 ; CHECK-NEXT:    ret
@@ -219,15 +225,21 @@ define void @loop_mask(i32 %n) nounwind {
 ; CHECK-NEXT:    sfpload L1, 0, 4, 7
 ; CHECK-NEXT:    sfpload L0, 2, 4, 7
 ; CHECK-NEXT:    sfploadi L2, 65535, 4
-; CHECK-NEXT:  .LBB6_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108947
 ; CHECK-NEXT:    sfpsetcc L2, 0, 2
 ; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
 ; CHECK-NEXT:    sfpencc 3, 10
 ; CHECK-NEXT:    sfpshft L3, L0, -31, 7
 ; CHECK-NEXT:    sfpand L2, L2, L3, 1
+; CHECK-NEXT:    j .LBB6_3
+; CHECK-NEXT:  .LBB6_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB6_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108944
+; CHECK-NEXT:  .LBB6_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB6_1
+; CHECK-NEXT:    bnez a0, .LBB6_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    sfpstore L0, 4, 4, 7
 ; CHECK-NEXT:    ret
@@ -259,14 +271,20 @@ define void @loop_comparison(i32 %n) nounwind {
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L1, 0, 4, 7
 ; CHECK-NEXT:    sfpload L0, 2, 4, 7
-; CHECK-NEXT:  .LBB7_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108931
 ; CHECK-NEXT:    sfpsetcc L0, 0, 0
 ; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
 ; CHECK-NEXT:    sfpstore L1, 4, 4, 7
 ; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    j .LBB7_3
+; CHECK-NEXT:  .LBB7_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB7_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108928
+; CHECK-NEXT:  .LBB7_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB7_1
+; CHECK-NEXT:    bnez a0, .LBB7_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    sfpstore L0, 4, 4, 7
 ; CHECK-NEXT:    ret
@@ -296,14 +314,20 @@ define void @loop_exit_mask(i32 %n) nounwind {
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L1, 0, 4, 7
 ; CHECK-NEXT:    sfpload L0, 2, 4, 7
-; CHECK-NEXT:  .LBB8_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108931
 ; CHECK-NEXT:    sfpmov L2, L0, 2
 ; CHECK-NEXT:    sfpsetcc L0, 0, 0
 ; CHECK-NEXT:    sfpiadd L0, L1, 0, 4
 ; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    j .LBB8_3
+; CHECK-NEXT:  .LBB8_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB8_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108928
+; CHECK-NEXT:  .LBB8_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB8_1
+; CHECK-NEXT:    bnez a0, .LBB8_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    sfpsetcc L2, 0, 0
 ; CHECK-NEXT:    sfpmov L0, L1, 0

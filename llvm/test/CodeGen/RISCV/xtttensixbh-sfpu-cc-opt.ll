@@ -106,8 +106,8 @@ define void @kernel(i32 %n, i1 %flag) nounwind {
 ; O3-NEXT:  # %bb.1: # %body.lr.ph
 ; O3-NEXT:    andi a1, a1, 1
 ; O3-NEXT:    beqz a1, .LBB0_3
-; O3-NEXT:  .LBB0_2: # %body.us
-; O3-NEXT:    # =>This Inner Loop Header: Depth=1
+; O3-NEXT:  # %bb.2: # %body.us
+; O3-NEXT:    .ttinsn 67109123
 ; O3-NEXT:    sfpload L0, 0, 4, 7
 ; O3-NEXT:    sfpload L1, 2, 4, 7
 ; O3-NEXT:    sfpsetcc L0, 0, 0
@@ -125,10 +125,17 @@ define void @kernel(i32 %n, i1 %flag) nounwind {
 ; O3-NEXT:    sfpstore L1, 0, 4, 7
 ; O3-NEXT:    addi a0, a0, -1
 ; O3-NEXT:    .ttinsn 939524096
-; O3-NEXT:    bnez a0, .LBB0_2
+; O3-NEXT:    j .LBB0_5
+; O3-NEXT:  .LBB0_6: # %body.us
+; O3-NEXT:    # in Loop: Header=BB0_5 Depth=1
+; O3-NEXT:    .ttinsn 67109120
+; O3-NEXT:    addi a0, a0, -1
+; O3-NEXT:  .LBB0_5: # %body.us
+; O3-NEXT:    # =>This Inner Loop Header: Depth=1
+; O3-NEXT:    bnez a0, .LBB0_6
 ; O3-NEXT:    j .LBB0_4
 ; O3-NEXT:  .LBB0_3: # %body
-; O3-NEXT:    # =>This Inner Loop Header: Depth=1
+; O3-NEXT:    .ttinsn 67109107
 ; O3-NEXT:    sfpload L0, 0, 4, 7
 ; O3-NEXT:    sfpload L1, 2, 4, 7
 ; O3-NEXT:    sfpsetcc L0, 0, 0
@@ -145,7 +152,14 @@ define void @kernel(i32 %n, i1 %flag) nounwind {
 ; O3-NEXT:    sfpstore L1, 0, 4, 7
 ; O3-NEXT:    addi a0, a0, -1
 ; O3-NEXT:    .ttinsn 939524096
-; O3-NEXT:    bnez a0, .LBB0_3
+; O3-NEXT:    j .LBB0_7
+; O3-NEXT:  .LBB0_8: # %body
+; O3-NEXT:    # in Loop: Header=BB0_7 Depth=1
+; O3-NEXT:    .ttinsn 67109104
+; O3-NEXT:    addi a0, a0, -1
+; O3-NEXT:  .LBB0_7: # %body
+; O3-NEXT:    # =>This Inner Loop Header: Depth=1
+; O3-NEXT:    bnez a0, .LBB0_8
 ; O3-NEXT:  .LBB0_4: # %exit
 ; O3-NEXT:    ret
 ;

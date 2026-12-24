@@ -52,6 +52,19 @@
 //    others. What earlier blocks have left in the buffer is used, too. Nothing
 //    in the buffer survives a call, because the callee can use the same slots.
 //
+//    Before that, it changes loops of one block, which most SFPU functions are.
+//    The core needs a few cycles for the loop itself, in which it can't push
+//    anything. If the first iteration is recorded, the core only pushes one
+//    ttreplay for many instructions after that, and is always ahead of the
+//    SFPU. This is done here, and not by unrolling loops of LLVM IR, because
+//    here all iterations have the same instructions with the same registers, no
+//    register is live for longer, and the number of instructions is known.
+//    - Short loops with few iterations are unrolled. The search in the block
+//      then finds the iterations.
+//    - Otherwise, a copy of the start of the loop is put before it, up to the
+//      end of the recording. The loop plays it, and does the rest as before.
+//      That is only a few words larger.
+//
 //    The coprocessor executes exactly the same instructions in the same order
 //    as before, so RISCVSFPUHazards remains right, and nothing has to be known
 //    about their effect. That isn't enough for an instruction if
@@ -78,8 +91,10 @@
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/Analysis/ConstantFolding.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -100,12 +115,18 @@ using namespace llvm::RISCVSFPU;
 STATISTIC(NumRecorded, "Number of sequences recorded into the replay buffer");
 STATISTIC(NumPlayed, "Number of sequences played from the replay buffer");
 STATISTIC(NumRemoved, "Number of instructions replaced by ttreplay");
+STATISTIC(NumUnrolled, "Number of loops unrolled to be replayed");
+STATISTIC(NumLoops, "Number of loops that play their first iteration");
 
 static cl::opt<unsigned> MaxSlots(
     "riscv-sfpu-replay-slots", cl::Hidden,
     cl::desc("How many slots of the replay buffer the compiler can use, from "
              "the first one. 0 turns its use off. This overrides the function "
              "attribute tt-tensix-replay-buffer-size"));
+
+static cl::opt<bool>
+    ReplayLoops("riscv-sfpu-replay-loops", cl::Hidden, cl::init(true),
+                cl::desc("Record the first iteration of loops with SFPU code"));
 
 /// The attribute with the free slots, for the second pass.
 static constexpr StringLiteral SlotsAttr = "riscv-tt-replay-slots";
@@ -701,6 +722,13 @@ public:
   void playRest();
 };
 
+/// The instruction that counts the iterations of a loop, and how many there
+/// are, or 0 if that isn't known.
+struct LoopCounter {
+  MachineInstr *Update = nullptr;
+  uint32_t TripCount = 0;
+};
+
 class RISCVSFPUReplay {
   const RISCVInstrInfo *TII = nullptr;
   uint32_t FreeSlots = 0;
@@ -732,6 +760,27 @@ class RISCVSFPUReplay {
   void rewrite(MachineBasicBlock &MBB, ArrayRef<Item> Items,
                ArrayRef<Group> Groups) const;
 
+  /// What a loop has recorded, for the blocks where it has to stay in the
+  /// buffer. The slots are as many as there are IDs.
+  struct LoopRecording {
+    unsigned Slot;
+    SmallVector<unsigned, NumSlots> IDs;
+  };
+  DenseMap<const MachineBasicBlock *, LoopRecording> LoopRecordings;
+
+  DenseMap<const MachineBasicBlock *, UserState>
+  findUserStates(MachineFunction &MF, const PushDecoder &Decoder);
+  std::pair<unsigned, unsigned> findLongestFree() const;
+  std::optional<Group> chooseWindow(const MachineBasicBlock &MBB,
+                                    ArrayRef<Item> Items, unsigned NumIdle,
+                                    unsigned NumSaved, unsigned Slot,
+                                    unsigned MaxLength) const;
+  void unroll(MachineBasicBlock &MBB, const LoopCounter &Counter);
+  void replayLoop(MachineBasicBlock &MBB, ArrayRef<Item> Items,
+                  const Group &Window, bool IsRepeated);
+  bool runOnLoop(MachineBasicBlock &MBB, const PushDecoder &Decoder,
+                 UserState S);
+
 public:
   bool run(MachineFunction &MF);
 };
@@ -746,11 +795,6 @@ public:
     if (skipFunction(MF.getFunction()))
       return false;
     return RISCVSFPUReplay().run(MF);
-  }
-
-  void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.setPreservesCFG();
-    MachineFunctionPass::getAnalysisUsage(AU);
   }
 
   MachineFunctionProperties getRequiredProperties() const override {
@@ -774,7 +818,7 @@ PreservedAnalyses RISCVSFPUReplayPass::run(MachineFunction &MF,
                                            MachineFunctionAnalysisManager &) {
   if (!RISCVSFPUReplay().run(MF))
     return PreservedAnalyses::all();
-  return getMachineFunctionPassPreservedAnalyses().preserveSet<CFGAnalyses>();
+  return getMachineFunctionPassPreservedAnalyses();
 }
 
 /// Whether it makes no difference if W comes from the replay buffer. See the
@@ -1170,6 +1214,395 @@ void RISCVSFPUReplay::rewrite(MachineBasicBlock &MBB, ArrayRef<Item> Items,
   }
 }
 
+//===----------------------------------------------------------------------===//
+// Loops
+//===----------------------------------------------------------------------===//
+
+/// How many cycles the core loses at a branch that is taken.
+static constexpr unsigned BranchPenalty = 2;
+
+/// Return the constant that is in Reg at the start of MBB if it isn't entered
+/// from itself, or nothing if that isn't known.
+static std::optional<int64_t>
+getConstantAtEntry(const MachineBasicBlock &MBB, Register Reg,
+                   const TargetRegisterInfo &TRI) {
+  if (Reg == RISCV::X0)
+    return 0;
+  std::optional<int64_t> Value;
+  SmallPtrSet<const MachineBasicBlock *, 8> Seen;
+  SmallVector<const MachineBasicBlock *, 8> Worklist;
+  copy_if(MBB.predecessors(), std::back_inserter(Worklist),
+          [&](const MachineBasicBlock *Pred) { return Pred != &MBB; });
+  while (!Worklist.empty()) {
+    // This can be MBB again if that is in another loop.
+    const MachineBasicBlock *Pred = Worklist.pop_back_val();
+    if (!Seen.insert(Pred).second)
+      continue;
+    auto Def = find_if(reverse(*Pred), [&](const MachineInstr &MI) {
+      return MI.modifiesRegister(Reg, &TRI);
+    });
+    if (Def == Pred->rend()) {
+      if (Pred->pred_empty())
+        return std::nullopt;
+      append_range(Worklist, Pred->predecessors());
+      continue;
+    }
+    if (Def->getOpcode() != RISCV::ADDI || !Def->getOperand(1).isReg() ||
+        Def->getOperand(1).getReg() != RISCV::X0 || !Def->getOperand(2).isImm())
+      return std::nullopt;
+    const int64_t Imm = Def->getOperand(2).getImm();
+    if (Value && *Value != Imm)
+      return std::nullopt;
+    Value = Imm;
+  }
+  return Value;
+}
+
+/// MBB branches to itself if Cond is true.
+static LoopCounter findCounter(MachineBasicBlock &MBB,
+                               ArrayRef<MachineOperand> Cond,
+                               const TargetRegisterInfo &TRI) {
+  if (Cond[0].getImm() != RISCV::BNE || !Cond[1].isReg() || !Cond[2].isReg())
+    return {};
+  for (const auto &[Reg, Limit] :
+       {std::pair(Cond[1].getReg(), Cond[2].getReg()),
+        std::pair(Cond[2].getReg(), Cond[1].getReg())}) {
+    LoopCounter Counter;
+    bool IsSimple = Reg != RISCV::X0;
+    for (MachineInstr &MI : MBB) {
+      if (MI.modifiesRegister(Limit, &TRI) && Limit != RISCV::X0)
+        IsSimple = false;
+      if (!MI.modifiesRegister(Reg, &TRI))
+        continue;
+      if (Counter.Update || MI.getOpcode() != RISCV::ADDI ||
+          !MI.getOperand(1).isReg() || MI.getOperand(1).getReg() != Reg ||
+          !MI.getOperand(2).isImm() || MI.getOperand(2).getImm() == 0)
+        IsSimple = false;
+      Counter.Update = &MI;
+    }
+    if (!IsSimple || !Counter.Update)
+      continue;
+    const auto Start = getConstantAtEntry(MBB, Reg, TRI),
+               End = getConstantAtEntry(MBB, Limit, TRI);
+    const int64_t Step = Counter.Update->getOperand(2).getImm();
+    if (Start && End && (*End - *Start) % Step == 0 &&
+        (*End - *Start) / Step > 0)
+      Counter.TripCount = (*End - *Start) / Step;
+    return Counter;
+  }
+  return {};
+}
+
+/// Whether there can be another copy of MI.
+static bool canDuplicate(const MachineInstr &MI) {
+  return !MI.isNotDuplicable() && !MI.isPosition() && !MI.isInlineAsm() &&
+         !MI.isCall() && !MI.isBundled() && !MI.getPreInstrSymbol() &&
+         !MI.getPostInstrSymbol();
+}
+
+/// Whether the program says that a loop must not be unrolled.
+static bool isUnrollDisabled(const MachineBasicBlock &MBB) {
+  const BasicBlock *BB = MBB.getBasicBlock();
+  const Instruction *Term = BB ? BB->getTerminatorOrNull() : nullptr;
+  MDNode *LoopID = Term ? Term->getMetadata(LLVMContext::MD_loop) : nullptr;
+  return LoopID && findOptionMDForLoopID(LoopID, "llvm.loop.unroll.disable");
+}
+
+/// Whether nothing reads the result of Update after the loop MBB.
+static bool isDeadAfterLoop(const MachineBasicBlock &MBB,
+                            const MachineInstr &Update) {
+  const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  return MRI.tracksLiveness() &&
+         none_of(MBB.successors(), [&](const MachineBasicBlock *Succ) {
+           return Succ != &MBB && Succ->isLiveIn(Update.getOperand(0).getReg());
+         });
+}
+
+/// Return the longest sequence of free slots, and its length.
+std::pair<unsigned, unsigned> RISCVSFPUReplay::findLongestFree() const {
+  unsigned Slot = 0, MaxLength = 0;
+  for (unsigned S = 0, Length = 0; S < NumSlots; ++S) {
+    Length = FreeSlots >> S & 1 ? Length + 1 : 0;
+    if (Length > MaxLength) {
+      MaxLength = Length;
+      Slot = S + 1 - Length;
+    }
+  }
+  return {Slot, MaxLength};
+}
+
+/// Choose which part of the loop MBB to record in at most MaxLength slots, so
+/// that the core saves NumIdle cycles, and as little as possible has to be
+/// copied. Return nothing if it isn't worth it. That would save NumSaved words
+/// without a window.
+std::optional<Group> RISCVSFPUReplay::chooseWindow(
+    const MachineBasicBlock &MBB, ArrayRef<Item> Items, unsigned NumIdle,
+    unsigned NumSaved, unsigned Slot, unsigned MaxLength) const {
+  // The number of words before each item.
+  unsigned NumWords = 0;
+  SmallVector<unsigned> WordsBefore;
+  auto IsNext = [&](const MachineInstr *MI) {
+    return WordsBefore.size() < Items.size() &&
+           Items[WordsBefore.size()].MI == MI;
+  };
+  for (const MachineInstr &MI : MBB) {
+    while (IsNext(nullptr))
+      WordsBefore.push_back(NumWords);
+    if (IsNext(&MI))
+      WordsBefore.push_back(NumWords);
+    if (!MI.isMetaInstruction())
+      NumWords += TII->getInstSizeInBytes(MI) / 4;
+  }
+
+  constexpr unsigned MinGain = 2, MaxCopied = 8;
+  unsigned BestGain = 0, BestCopied = 0;
+  Group Best{0, Slot, /*IsRecorded=*/true, {0}};
+  auto MI = MBB.begin();
+  bool CanCopy = true;
+  for (unsigned Start = 0, E = WordsBefore.size(); Start < E && CanCopy;
+       ++Start) {
+    unsigned End = Start;
+    while (End < E && End - Start < MaxLength && Items[End].MI)
+      ++End;
+    const unsigned Length = End - Start;
+    if (Length < 2)
+      continue;
+    // All up to the end is copied, but the instructions that are played.
+    const unsigned Copied = WordsBefore[End - 1] + 1 - Length;
+    const unsigned Gain = std::min(Length - 1, NumIdle);
+    if (Gain < NumSaved + MinGain || Copied > MaxCopied)
+      continue;
+    for (; &*MI != Items[End - 1].MI && CanCopy; ++MI)
+      CanCopy = canDuplicate(*MI);
+    if (CanCopy &&
+        (Gain > BestGain || (Gain == BestGain && Copied < BestCopied))) {
+      BestGain = Gain;
+      BestCopied = Copied;
+      Best.Length = Length;
+      Best.Starts[0] = Start;
+    }
+  }
+  if (!BestGain)
+    return std::nullopt;
+  return Best;
+}
+
+/// Replace the loop MBB by all its iterations. Only the loop uses the counter.
+void RISCVSFPUReplay::unroll(MachineBasicBlock &MBB,
+                             const LoopCounter &Counter) {
+  MachineFunction &MF = *MBB.getParent();
+  const Register Reg = Counter.Update->getOperand(0).getReg();
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 3> Cond;
+  TII->analyzeBranch(MBB, TBB, FBB, Cond, /*AllowModify=*/false);
+  const DebugLoc DL = MBB.findBranchDebugLoc();
+  TII->removeBranch(MBB);
+  Counter.Update->eraseFromParent();
+
+  SmallVector<MachineInstr *> Body;
+  for (MachineInstr &MI : MBB)
+    if (!MI.isMetaInstruction())
+      Body.push_back(&MI);
+  for (unsigned I = 1; I < Counter.TripCount; ++I)
+    for (const MachineInstr *MI : Body)
+      TII->duplicate(MBB, MBB.end(), *MI);
+  if (FBB)
+    TII->insertUnconditionalBranch(MBB, FBB, DL);
+  MBB.removeSuccessor(&MBB, /*NormalizeSuccProbs=*/true);
+  fullyRecomputeLiveIns({&MBB});
+  ++NumUnrolled;
+
+  // The start value isn't needed anymore if nothing else uses it.
+  if (MBB.pred_size() != 1 || MBB.isLiveIn(Reg))
+    return;
+  MachineBasicBlock &Pred = **MBB.pred_begin();
+  if (Pred.succ_size() != 1)
+    return;
+  const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
+  for (MachineInstr &MI : reverse(Pred)) {
+    if (MI.isDebugInstr())
+      continue;
+    if (MI.readsRegister(Reg, &TRI))
+      return;
+    if (MI.modifiesRegister(Reg, &TRI)) {
+      if (MI.getOpcode() == RISCV::ADDI)
+        MI.eraseFromParent();
+      return;
+    }
+  }
+}
+
+/// Record Window in the first iteration of the loop MBB, and play it in the
+/// others. MBB becomes the first iteration, up to the end of Window, and there
+/// are new blocks for the loop. IsRepeated: there is more than one iteration.
+void RISCVSFPUReplay::replayLoop(MachineBasicBlock &MBB, ArrayRef<Item> Items,
+                                 const Group &Window, bool IsRepeated) {
+  MachineFunction &MF = *MBB.getParent();
+  const unsigned Start = Window.Starts[0], Last = Start + Window.Length - 1;
+  const DebugLoc DL = MBB.findBranchDebugLoc();
+
+  // The rest of the loop is also in Loop if it isn't a target of a jump.
+  MachineBasicBlock *Loop = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
+  MachineBasicBlock *Rest = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
+  MF.insert(std::next(MBB.getIterator()), Rest);
+  MF.insert(Rest->getIterator(), Loop);
+  for (MachineBasicBlock *New : {Loop, Rest})
+    New->setSectionID(MBB.getSectionID());
+  Loop->setAlignment(MBB.getAlignment());
+
+  Rest->splice(Rest->end(), &MBB, std::next(Items[Last].MI->getIterator()),
+               MBB.end());
+  SmallVector<Item> LoopItems;
+  for (const MachineInstr &MI : MBB) {
+    if (MI.isMetaInstruction())
+      continue;
+    MachineInstr &New = TII->duplicate(*Loop, Loop->end(), MI);
+    while (!Items[LoopItems.size()].MI)
+      LoopItems.push_back(Items[LoopItems.size()]);
+    if (Items[LoopItems.size()].MI == &MI)
+      LoopItems.push_back({Items[LoopItems.size()].ID, &New});
+    if (LoopItems.size() == Items.size())
+      break;
+  }
+  for (MachineInstr &MI : Rest->terminators())
+    for (MachineOperand &MO : MI.operands())
+      if (MO.isMBB() && MO.getMBB() == &MBB)
+        MO.setMBB(Loop);
+  Rest->transferSuccessors(&MBB);
+  Rest->replaceSuccessor(&MBB, Loop);
+  Loop->addSuccessor(Rest);
+
+  // Copy what is left if this isn't more than the jump over the loop.
+  unsigned NumRest = 0;
+  for (const MachineInstr &MI :
+       make_range(Rest->begin(), Rest->getFirstTerminator()))
+    if (!MI.isMetaInstruction())
+      NumRest += canDuplicate(MI) ? TII->getInstSizeInBytes(MI) / 4 : 2;
+  if (IsRepeated && NumRest <= 1) {
+    for (const MachineInstr &MI :
+         make_range(Rest->begin(), Rest->getFirstTerminator()))
+      if (!MI.isMetaInstruction())
+        TII->duplicate(MBB, MBB.end(), MI);
+    MBB.addSuccessor(Loop);
+  } else {
+    TII->insertUnconditionalBranch(MBB, Rest, DL);
+    MBB.addSuccessor(Rest);
+  }
+
+  LoopRecording R{Window.Slot, {}};
+  for (const Item &I : Items.slice(Start, Window.Length))
+    R.IDs.push_back(I.ID);
+  for (const MachineBasicBlock *B : {&MBB, Loop, Rest})
+    LoopRecordings[B] = R;
+
+  rewrite(MBB, Items, Window);
+  Group Played = Window;
+  Played.IsRecorded = false;
+  rewrite(*Loop, LoopItems, Played);
+  if (MF.getRegInfo().tracksLiveness())
+    fullyRecomputeLiveIns({Rest, Loop, &MBB});
+  ++NumLoops;
+}
+
+/// If MBB is a loop, use the replay buffer for all iterations but the first
+/// one. S is the state at its start.
+bool RISCVSFPUReplay::runOnLoop(MachineBasicBlock &MBB,
+                                const PushDecoder &Decoder, UserState S) {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 3> Cond;
+  if (!MBB.isSuccessor(&MBB) || MBB.isEHPad() ||
+      TII->analyzeBranch(MBB, TBB, FBB, Cond, /*AllowModify=*/false) ||
+      Cond.empty() || TBB != &MBB || FBB == &MBB)
+    return false;
+
+  SmallVector<Push, 4> Pushes;
+  bool CanDuplicate = true;
+  unsigned NumWords = 0, NumOther = 0;
+  for (const MachineInstr &MI : MBB.instrs()) {
+    if (MI.isCall() || MI.isBundled())
+      return false;
+    if (MI.isMetaInstruction())
+      continue;
+    const unsigned NumBefore = Pushes.size();
+    Decoder.getPushes(MI, Pushes);
+    NumWords += TII->getInstSizeInBytes(MI) / 4;
+    if (!MI.isTerminator()) {
+      NumOther += Pushes.size() == NumBefore;
+      CanDuplicate &= canDuplicate(MI);
+    }
+  }
+  // Leave the timing around an sfploadmacro as it is. If the program uses a mop
+  // or the replay buffer itself, the core is probably fast enough.
+  if (S.NumInMacro || any_of(Pushes, [](const Push &P) {
+        return !P.Word || P.Word->isExpanded() ||
+               P.Word->getOpcode() == OP_REPLAY ||
+               P.Word->getOpcode() == OP_SFPLOADMACRO;
+      }))
+    return false;
+
+  SmallVector<Item> Items;
+  getItems(MBB, Decoder, S, &Items, nullptr);
+  const TargetRegisterInfo &TRI =
+      *MBB.getParent()->getSubtarget().getRegisterInfo();
+  const LoopCounter Counter = findCounter(MBB, Cond, TRI);
+  if (Counter.TripCount == 1)
+    return false;
+
+  const auto [Slot, MaxLength] = findLongestFree();
+  const unsigned Length = Items.size();
+  if (CanDuplicate && Counter.TripCount && NumOther == 1 && Length >= 2 &&
+      Length <= MaxLength && Length == Pushes.size() &&
+      all_of(Items, [](const Item &I) { return I.MI; }) &&
+      !isUnrollDisabled(MBB) && isDeadAfterLoop(MBB, *Counter.Update)) {
+    // The core is only slower than the SFPU with very short loops. So unroll
+    // these also if that makes them a little larger.
+    constexpr unsigned MaxCount = 8, MaxShortCount = 16, MaxShortLength = 4;
+    if (Counter.TripCount <= MaxCount ||
+        (Counter.TripCount <= MaxShortCount && Length <= MaxShortLength)) {
+      unroll(MBB, Counter);
+      return true;
+    }
+  }
+
+  // The SFPU has nothing to do for so many cycles, if the core pushes a word in
+  // each of the others.
+  const unsigned NumIdle = NumWords + BranchPenalty - Pushes.size();
+  // What it saves to replay repeated parts of the loop.
+  const Contents Nothing;
+  BlockReplay Block(FreeSlots, MinSaved, Items, {}, Nothing);
+  Block.run();
+  unsigned NumSaved = 0;
+  for (const Group &G : Block.Groups)
+    NumSaved +=
+        (G.Starts.size() - G.IsRecorded) * (G.Length - 1) - G.IsRecorded;
+
+  if (const auto Window =
+          chooseWindow(MBB, Items, NumIdle, NumSaved, Slot, MaxLength)) {
+    replayLoop(MBB, Items, *Window, /*IsRepeated=*/Counter.TripCount != 0);
+    return true;
+  }
+  return false;
+}
+
+/// Find out what the user's code does at the start of each block.
+DenseMap<const MachineBasicBlock *, RISCVSFPUReplay::UserState>
+RISCVSFPUReplay::findUserStates(MachineFunction &MF,
+                                const PushDecoder &Decoder) {
+  ReversePostOrderTraversal<MachineFunction *> RPOT(&MF);
+  DenseMap<const MachineBasicBlock *, UserState> StateAt;
+  bool IsNew;
+  do {
+    IsNew = false;
+    for (MachineBasicBlock *MBB : RPOT) {
+      UserState S = StateAt.lookup(MBB);
+      getItems(*MBB, Decoder, S, nullptr, nullptr);
+      for (const MachineBasicBlock *Succ : MBB->successors())
+        IsNew |= StateAt[Succ].merge(S);
+    }
+  } while (IsNew);
+  return StateAt;
+}
+
 bool RISCVSFPUReplay::run(MachineFunction &MF) {
   const Function &F = MF.getFunction();
   const auto &STI = MF.getSubtarget<RISCVSubtarget>();
@@ -1184,20 +1617,17 @@ bool RISCVSFPUReplay::run(MachineFunction &MF) {
   MinSaved = F.hasOptSize() ? 1 : 2;
 
   const PushDecoder Decoder(MF);
-  ReversePostOrderTraversal<MachineFunction *> RPOT(&MF);
-  DenseMap<const MachineBasicBlock *, UserState> StateAt;
-  bool IsNew;
-  do {
-    IsNew = false;
-    for (MachineBasicBlock *MBB : RPOT) {
-      UserState S = StateAt.lookup(MBB);
-      getItems(*MBB, Decoder, S, nullptr, nullptr);
-      for (const MachineBasicBlock *Succ : MBB->successors())
-        IsNew |= StateAt[Succ].merge(S);
-    }
-  } while (IsNew);
-
   bool Changed = false;
+  auto StateAt = findUserStates(MF, Decoder);
+  // This makes the program a little larger.
+  if (ReplayLoops && !F.hasOptSize()) {
+    for (MachineBasicBlock &MBB : make_early_inc_range(MF))
+      Changed |= runOnLoop(MBB, Decoder, StateAt.lookup(&MBB));
+    if (Changed)
+      StateAt = findUserStates(MF, Decoder);
+  }
+
+  ReversePostOrderTraversal<MachineFunction *> RPOT(&MF);
   DenseMap<const MachineBasicBlock *, Contents> ContentsAfter;
   for (MachineBasicBlock *MBB : RPOT) {
     // What is in the buffer on all paths. Nothing is known about a loop at its
@@ -1220,8 +1650,15 @@ bool RISCVSFPUReplay::run(MachineFunction &MF) {
     SmallVector<unsigned> Calls;
     UserState S = StateAt.lookup(MBB);
     getItems(*MBB, Decoder, S, &Items, &Calls);
-    BlockReplay Block(FreeSlots, MinSaved, Items, Calls, Before);
+    uint32_t Free = FreeSlots;
+    const auto Loop = LoopRecordings.find(MBB);
+    if (Loop != LoopRecordings.end())
+      Free &= ~(maskTrailingOnes<uint32_t>(Loop->second.IDs.size())
+                << Loop->second.Slot);
+    BlockReplay Block(Free, MinSaved, Items, Calls, Before);
     Block.run();
+    if (Loop != LoopRecordings.end())
+      copy(Loop->second.IDs, Block.After.IDs.begin() + Loop->second.Slot);
     ContentsAfter[MBB] = Block.After;
     rewrite(*MBB, Items, Block.Groups);
     Changed |= !Block.Groups.empty();

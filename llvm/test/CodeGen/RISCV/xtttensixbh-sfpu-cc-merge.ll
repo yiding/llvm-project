@@ -272,15 +272,21 @@ define void @old_in_loop(i32 %n) nounwind {
 ; CHECK-LABEL: old_in_loop:
 ; CHECK:       # %bb.0: # %entry
 ; CHECK-NEXT:    # implicit-def: $lreg0
-; CHECK-NEXT:  .LBB11_1: # %loop
-; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:  # %bb.1: # %loop
+; CHECK-NEXT:    .ttinsn 67108947
 ; CHECK-NEXT:    sfpload L1, 0, 4, 7
 ; CHECK-NEXT:    sfpsetcc L1, 0, 0
 ; CHECK-NEXT:    sfpnot L0, L1
 ; CHECK-NEXT:    sfpstore L0, 0, 4, 7
 ; CHECK-NEXT:    sfpencc 3, 10
+; CHECK-NEXT:    j .LBB11_3
+; CHECK-NEXT:  .LBB11_4: # %loop
+; CHECK-NEXT:    # in Loop: Header=BB11_3 Depth=1
+; CHECK-NEXT:    .ttinsn 67108944
+; CHECK-NEXT:  .LBB11_3: # %loop
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    addi a0, a0, -1
-; CHECK-NEXT:    bnez a0, .LBB11_1
+; CHECK-NEXT:    bnez a0, .LBB11_4
 ; CHECK-NEXT:  # %bb.2: # %end
 ; CHECK-NEXT:    ret
 entry:
