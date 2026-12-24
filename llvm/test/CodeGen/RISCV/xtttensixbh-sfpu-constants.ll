@@ -175,6 +175,65 @@ exit:
   ret void
 }
 
+; Not all constants fit into registers during the loop. Those that need two
+; instructions stay there, and the others are loaded in every iteration.
+define void @loop(i32 %n) nounwind {
+; CHECK-LABEL: loop:
+; CHECK:       # %bb.0: # %entry
+; CHECK-NEXT:    sfploadi L0, 14469, 2
+; CHECK-NEXT:    sfploadi L0, 16256, 8
+; CHECK-NEXT:    sfploadi L1, 23258, 2
+; CHECK-NEXT:    sfploadi L1, 13224, 8
+; CHECK-NEXT:    sfploadi L2, 42008, 2
+; CHECK-NEXT:    sfploadi L2, 10156, 8
+; CHECK-NEXT:    sfploadi L3, 16448, 0
+; CHECK-NEXT:    sfploadi L4, 16544, 0
+; CHECK-NEXT:  .LBB7_1: # %body
+; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    sfpload L5, 0, 0, 7
+; CHECK-NEXT:    sfpload L6, 2, 0, 7
+; CHECK-NEXT:    sfploadi L7, 17150, 0
+; CHECK-NEXT:    sfpmad L5, L5, L6, L7, 0
+; CHECK-NEXT:    sfploadi L7, 17279, 0
+; CHECK-NEXT:    sfpmad L6, L5, L6, L7, 0
+; CHECK-NEXT:    sfpmad L7, L6, L0, L5, 0
+; CHECK-NEXT:    sfpmad L7, L7, L1, L2, 0
+; CHECK-NEXT:    sfpmad L6, L7, L3, L6, 0
+; CHECK-NEXT:    sfpmad L5, L6, L5, L4, 0
+; CHECK-NEXT:    sfpstore L5, 0, 0, 7
+; CHECK-NEXT:    addi a0, a0, -1
+; CHECK-NEXT:    bnez a0, .LBB7_1
+; CHECK-NEXT:  # %bb.2: # %exit
+; CHECK-NEXT:    ret
+entry:
+  %e0 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 1065367685)
+  %e1 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 866671322)
+  %e2 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 665625624)
+  %c0 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 1123942400)
+  %c1 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 1132396544)
+  %c2 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 1077936128)
+  %c3 = call <32 x float> @llvm.riscv.tt.sfp.splat(i32 1084227584)
+  br label %body
+
+body:
+  %i = phi i32 [ %n, %entry ], [ %i.next, %body ]
+  %x = call <32 x float> @llvm.riscv.tt.sfp.load(i32 0, i32 7, i32 0)
+  %y = call <32 x float> @llvm.riscv.tt.sfp.load(i32 0, i32 7, i32 2)
+  %r0 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %x, <32 x float> %y, <32 x float> %c0, i32 0)
+  %r1 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %r0, <32 x float> %y, <32 x float> %c1, i32 0)
+  %r2 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %r1, <32 x float> %e0, <32 x float> %r0, i32 0)
+  %r3 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %r2, <32 x float> %e1, <32 x float> %e2, i32 0)
+  %r4 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %r3, <32 x float> %c2, <32 x float> %r1, i32 0)
+  %r5 = call <32 x float> @llvm.riscv.tt.sfp.mad(<32 x float> %r4, <32 x float> %r0, <32 x float> %c3, i32 0)
+  call void @llvm.riscv.tt.sfp.store(<32 x float> %r5, i32 0, i32 7, i32 0)
+  %i.next = add i32 %i, -1
+  %done = icmp eq i32 %i.next, 0
+  br i1 %done, label %exit, label %body
+
+exit:
+  ret void
+}
+
 ; Loaded again after a call instead of being an error.
 define void @across_call() nounwind {
 ; CHECK-LABEL: across_call:

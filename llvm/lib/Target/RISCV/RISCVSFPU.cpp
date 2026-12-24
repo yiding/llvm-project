@@ -1290,6 +1290,9 @@ static void foldConstantMerge(MachineInstr &MI, const MachineInstr &Def,
 /// such a load, or this would never end. If MI overwrites the constant, that is
 /// also the case if the next instruction uses it, because it isn't copied. With
 /// CanCopy, also find those that can only be copied from a read-only register.
+///
+/// In a loop, a constant from outside has to be loaded in every iteration then,
+/// so first take those that one instruction can load.
 Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
                                           bool IsFull, bool CanCopy) {
   RegSet Constants;
@@ -1306,6 +1309,20 @@ Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
     });
   };
   MachineBasicBlock &MBB = *MI.getParent();
+  const RegSet LiveOut = getLiveOut(MBB);
+  auto EraseExpensive = [&] {
+    RegSet Expensive;
+    for (Register Reg : Constants) {
+      const MachineInstr &Def = *MRI->getVRegDef(Reg);
+      unsigned Imm, Mod;
+      if (Def.getParent() != &MBB && LiveOut.contains(Reg) &&
+          !getSingleLoadImm(Def.getOperand(1).getImm(), Imm, Mod))
+        Expensive.insert(Reg);
+    }
+    if (Expensive.size() != Constants.size())
+      for (Register Reg : Expensive)
+        Constants.erase(Reg);
+  };
   bool IsFirst = true;
   for (const MachineInstr &Next :
        make_range(std::next(MachineBasicBlock::iterator(MI)), MBB.end())) {
@@ -1318,6 +1335,8 @@ Register RISCVSFPUConstants::findConstant(MachineInstr &MI, const RegSet &Live,
                         !IsOverwritten(MO.getReg())
                   : Constants.size() > 1)
         Constants.erase(MO.getReg());
+    if (IsFirst)
+      EraseExpensive();
     IsFirst = false;
   }
   if (IsFirst)
