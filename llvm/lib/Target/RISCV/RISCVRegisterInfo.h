@@ -140,6 +140,8 @@ struct RISCVRegisterInfo : public RISCVGenRegisterInfo {
 
   StringRef getRegAsmName(MCRegister Reg) const override;
 
+  bool allocateLongLocalsInOrder(const TargetRegisterClass &RC) const override;
+
   bool requiresRegisterScavenging(const MachineFunction &MF) const override {
     return true;
   }

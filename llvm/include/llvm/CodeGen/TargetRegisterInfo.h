@@ -883,6 +883,15 @@ public:
   /// (3) Bottom-up allocation is no longer guaranteed to optimally color.
   virtual bool reverseLocalAssignment() const { return false; }
 
+  /// Allow the target to allocate all live ranges of \p RC that are local to a
+  /// block in instruction order, even very long ones. Without global
+  /// interference this is an optimal coloring, which is important if the class
+  /// can't be spilled. By default, long ones come first like global ones, to
+  /// avoid excessive spilling.
+  virtual bool allocateLongLocalsInOrder(const TargetRegisterClass &RC) const {
+    return false;
+  }
+
   /// Allow the target to override the cost of using a callee-saved register for
   /// the first time. Default value of 0 means we will use a callee-saved
   /// register if it is available.

@@ -12,6 +12,7 @@
 
 #include "RISCVRegisterInfo.h"
 #include "RISCV.h"
+#include "RISCVSFPU.h"
 #include "RISCVSubtarget.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/BinaryFormat/Dwarf.h"
@@ -1328,4 +1329,9 @@ RISCVRegisterInfo::findVRegWithEncoding(const TargetRegisterClass &RegClass,
   if (RISCVRI::getLMul(RegClass.TSFlags) == RISCVVType::LMUL_1)
     return Reg;
   return getMatchingSuperReg(Reg, RISCV::sub_vrm1_0, &RegClass);
+}
+
+bool RISCVRegisterInfo::allocateLongLocalsInOrder(
+    const TargetRegisterClass &RC) const {
+  return RISCVSFPU::isSFPURegClass(&RC);
 }
