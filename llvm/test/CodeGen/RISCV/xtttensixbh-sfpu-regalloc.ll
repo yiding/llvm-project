@@ -307,3 +307,32 @@ define void @merge_constant() nounwind {
   call void @llvm.riscv.tt.sfp.store(<32 x i32> %v7, i32 4, i32 7, i32 16)
   ret void
 }
+
+; An operand in a fixed register that is also used by other instructions. They
+; must not be restricted to this register, which would make %r1 need L1 at the
+; same time.
+define void @fixed_operands() nounwind {
+; CHECK-LABEL: fixed_operands:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    sfpload L3, 0, 4, 7
+; CHECK-NEXT:    sfpload L0, 2, 4, 7
+; CHECK-NEXT:    sfpload L2, 4, 4, 7
+; CHECK-NEXT:    sfpmov L1, L2, 2
+; CHECK-NEXT:    sfplut L0, 4
+; CHECK-NEXT:    sfpxor L1, L0
+; CHECK-NEXT:    sfpstore L0, 0, 4, 7
+; CHECK-NEXT:    sfpstore L1, 2, 4, 7
+; CHECK-NEXT:    sfpstore L2, 4, 4, 7
+; CHECK-NEXT:    ret
+  %a = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 0)
+  %b = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 2)
+  %c = call <32 x i32> @llvm.riscv.tt.sfp.load.v32i32(i32 4, i32 7, i32 4)
+  %x = bitcast <32 x i32> %a to <32 x float>
+  %l = call <32 x float> @llvm.riscv.tt.sfp.lut(<32 x i32> %b, <32 x i32> %c, <32 x i32> %c, <32 x float> %x, i32 4)
+  %r0 = bitcast <32 x float> %l to <32 x i32>
+  %r1 = call <32 x i32> @llvm.riscv.tt.sfp.xor(<32 x i32> %r0, <32 x i32> %c)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r0, i32 4, i32 7, i32 0)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %r1, i32 4, i32 7, i32 2)
+  call void @llvm.riscv.tt.sfp.store.v32i32(<32 x i32> %c, i32 4, i32 7, i32 4)
+  ret void
+}

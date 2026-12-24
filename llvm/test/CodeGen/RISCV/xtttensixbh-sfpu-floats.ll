@@ -364,9 +364,9 @@ define void @lut_same_table() nounwind {
 ; CHECK-LABEL: lut_same_table:
 ; CHECK:       # %bb.0:
 ; CHECK-NEXT:    sfpload L3, 0, 3, 7
-; CHECK-NEXT:    sfpload L0, 2, 4, 7
-; CHECK-NEXT:    sfpmov L1, L0, 2
-; CHECK-NEXT:    sfpmov L2, L0, 2
+; CHECK-NEXT:    sfpload L1, 2, 4, 7
+; CHECK-NEXT:    sfpmov L2, L1, 2
+; CHECK-NEXT:    sfpmov L0, L1, 2
 ; CHECK-NEXT:    sfplut L0, 4
 ; CHECK-NEXT:    sfpstore L0, 0, 3, 7
 ; CHECK-NEXT:    ret

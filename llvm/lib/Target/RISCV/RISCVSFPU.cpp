@@ -648,6 +648,7 @@ class RISCVSFPUConstants {
   void eraseConstant(Register Reg);
   bool useConstantRegs(MachineFunction &MF);
   bool useReadOnlyRegs(MachineFunction &MF);
+  bool copyFixedOperands(MachineFunction &MF);
 
 public:
   bool run(MachineFunction &MF);
@@ -929,6 +930,36 @@ bool RISCVSFPUConstants::useReadOnlyRegs(MachineFunction &MF) {
   return Changed;
 }
 
+/// Copy values into the fixed registers that some instructions read, if they
+/// are also used by others. Machine CSE has removed these copies, which
+/// restricts all uses to the fixed register, and even everything computed by
+/// instructions that overwrite the value.
+bool RISCVSFPUConstants::copyFixedOperands(MachineFunction &MF) {
+  RegSet Copied;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB) {
+      if (!RISCVSFPU::getBaseInstr(MI.getOpcode()))
+        continue;
+      for (MachineOperand &MO : MI.explicit_uses()) {
+        if (!isVirtualSFPUReg(MO, *MRI) || MRI->hasOneNonDBGUse(MO.getReg()))
+          continue;
+        const TargetRegisterClass *RC =
+            TII->getRegClass(MI.getDesc(), MO.getOperandNo());
+        if (!RC || RC->getNumRegs() != 1)
+          continue;
+        Register New = MRI->createVirtualRegister(RC);
+        BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(TargetOpcode::COPY), New)
+            .addReg(MO.getReg());
+        Copied.insert(MO.getReg());
+        MO.setReg(New);
+        MO.setIsKill(false);
+      }
+    }
+  for (Register Reg : Copied)
+    MRI->recomputeRegClass(Reg);
+  return !Copied.empty();
+}
+
 /// Remove the constant Reg, which is not used anymore.
 void RISCVSFPUConstants::eraseConstant(Register Reg) {
   MRI->markUsesInDebugValueAsUndef(Reg);
@@ -984,5 +1015,6 @@ bool RISCVSFPUConstants::run(MachineFunction &MF) {
       Changed = true;
     }
   }
+  Changed |= copyFixedOperands(MF);
   return Changed;
 }
