@@ -930,23 +930,29 @@ RISCVLegalizerInfo::RISCVLegalizerInfo(const RISCVSubtarget &ST)
   getActionDefinitionsBuilder(G_ATOMIC_CMPXCHG_WITH_SUCCESS)
       .lowerIf(all(typeInSet(0, {s8, s16, s32, s64}), typeIs(2, p0)));
 
-  getActionDefinitionsBuilder({G_ATOMIC_CMPXCHG, G_ATOMICRMW_ADD,
-                               G_ATOMICRMW_XCHG, G_ATOMICRMW_AND,
-                               G_ATOMICRMW_OR, G_ATOMICRMW_XOR})
+  // With only one of the extensions, atomics get here if they are forced.
+  const bool HasAMO = ST.hasStdExtZalrsc() || ST.hasStdExtZaamo();
+  getActionDefinitionsBuilder(G_ATOMIC_CMPXCHG)
       .legalFor(ST.hasStdExtZalrsc(), {{sXLen, p0}})
       .libcallFor(!ST.hasStdExtZalrsc(),
                   {{s8, p0}, {s16, p0}, {s32, p0}, {s64, p0}})
       .clampScalar(0, sXLen, sXLen);
 
+  getActionDefinitionsBuilder({G_ATOMICRMW_ADD, G_ATOMICRMW_XCHG,
+                               G_ATOMICRMW_AND, G_ATOMICRMW_OR,
+                               G_ATOMICRMW_XOR})
+      .legalFor(HasAMO, {{sXLen, p0}})
+      .libcallFor(!HasAMO, {{s8, p0}, {s16, p0}, {s32, p0}, {s64, p0}})
+      .clampScalar(0, sXLen, sXLen);
+
   getActionDefinitionsBuilder(G_ATOMICRMW_SUB)
-      .libcallFor(!ST.hasStdExtZalrsc(),
-                  {{s8, p0}, {s16, p0}, {s32, p0}, {s64, p0}})
+      .libcallFor(!HasAMO, {{s8, p0}, {s16, p0}, {s32, p0}, {s64, p0}})
       .clampScalar(0, sXLen, sXLen)
       .lower();
 
   getActionDefinitionsBuilder(
       {G_ATOMICRMW_MAX, G_ATOMICRMW_MIN, G_ATOMICRMW_UMAX, G_ATOMICRMW_UMIN})
-      .legalFor(ST.hasStdExtZalrsc(), {{sXLen, p0}})
+      .legalFor(HasAMO, {{sXLen, p0}})
       .clampScalar(0, sXLen, sXLen)
       .unsupported();
 
