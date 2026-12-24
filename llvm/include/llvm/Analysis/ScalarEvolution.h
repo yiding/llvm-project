@@ -2243,11 +2243,11 @@ private:
 
   /// If the loop is known to execute a constant number of times (the
   /// condition evolves only from constants), try to evaluate a few iterations
-  /// of the loop until we get the exit condition gets a value of ExitWhen
-  /// (true or false).  If we cannot evaluate the exit count of the loop,
-  /// return CouldNotCompute.
-  const SCEV *computeExitCountExhaustively(const Loop *L, Value *Cond,
-                                           bool ExitWhen);
+  /// of the loop until the condition gets a value for which IsExit is true. If
+  /// we cannot evaluate the exit count of the loop, return CouldNotCompute.
+  const SCEV *
+  computeExitCountExhaustively(const Loop *L, Value *Cond,
+                               function_ref<bool(const ConstantInt &)> IsExit);
 
   /// Return the number of times an exit condition comparing the specified
   /// value to zero will execute.  If not computable, return CouldNotCompute.

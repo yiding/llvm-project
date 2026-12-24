@@ -19,14 +19,15 @@
 ; CHECK-SCEV-DAG: Loop %lbl2: Unpredictable backedge-taken count.
 ; CHECK-SCEV-DAG: Loop %lbl1: backedge-taken count is i16 2
 ;
-; After the unswitch:
+; After the unswitch, where the switch has two exits. The count is computed again,
+; which can be seen from its type:
 ;
 ; CHECK-SCEV: Classifying expressions for: @f4
 ; CHECK-SCEV-NEXT:  %j.0 = phi i16 [ 0, %entry ], [ %0, %sw.bb2 ]
-; CHECK-SCEV-NEXT:  -->  {0,+,1}<nuw><nsw><%lbl1> U: [0,-32768) S: [0,-32768)             Exits: <<Unknown>>              LoopDispositions: { %lbl1: Computable }
+; CHECK-SCEV-NEXT:  -->  {0,+,1}<nuw><nsw><%lbl1> U: [0,3) S: [0,3)               Exits: 2                LoopDispositions: { %lbl1: Computable }
 ; CHECK-SCEV-NEXT:  %0 = add i16 %j.0, 1
-; CHECK-SCEV-NEXT:  -->  {1,+,1}<nuw><nsw><%lbl1> U: [1,-32768) S: [1,-32768)             Exits: <<Unknown>>              LoopDispositions: { %lbl1: Computable }
-; CHECK-SCEV-DAG: Loop %lbl1: Unpredictable backedge-taken count.
+; CHECK-SCEV-NEXT:  -->  {1,+,1}<nuw><nsw><%lbl1> U: [1,4) S: [1,4)               Exits: 3                LoopDispositions: { %lbl1: Computable }
+; CHECK-SCEV-DAG: Loop %lbl1: backedge-taken count is i32 2
 ; CHECK-SCEV-DAG: Loop %lbl2: <multiple exits> Unpredictable backedge-taken count.
 
 

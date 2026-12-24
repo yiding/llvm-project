@@ -372,3 +372,109 @@ declare void @use(double %i)
 declare void @use.v2i64(<2 x i64>)
 declare void @use.agg({ i64, i32 })
 declare double @llvm.sin.f64(double)
+
+; A switch with several exits. The values of %n.next are 4, 2 and 1.
+define void @switch_exits(ptr %p) {
+; CHECK-LABEL: 'switch_exits'
+; CHECK-NEXT:  Determining loop execution counts for: @switch_exits
+; CHECK-NEXT:  Loop %loop: backedge-taken count is i32 2
+; CHECK-NEXT:  Loop %loop: constant max backedge-taken count is i32 2
+; CHECK-NEXT:  Loop %loop: symbolic max backedge-taken count is i32 2
+; CHECK-NEXT:  Loop %loop: Trip multiple is 3
+;
+entry:
+  br label %loop
+loop:
+  %n = phi i32 [ 8, %entry ], [ %n.next, %latch ]
+  store volatile i32 0, ptr %p
+  %n.next = lshr i32 %n, 1
+  switch i32 %n.next, label %latch [
+    i32 0, label %exit.0
+    i32 1, label %exit.1
+  ]
+latch:
+  br label %loop
+exit.0:
+  ret void
+exit.1:
+  store volatile i32 1, ptr %p
+  ret void
+}
+
+; The default leaves the loop.
+define void @switch_default_exit(ptr %p) {
+; CHECK-LABEL: 'switch_default_exit'
+; CHECK-NEXT:  Determining loop execution counts for: @switch_default_exit
+; CHECK-NEXT:  Loop %loop: backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: constant max backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: symbolic max backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: Trip multiple is 4
+;
+entry:
+  br label %loop
+loop:
+  %n = phi i32 [ 1, %entry ], [ %n.next, %latch ]
+  store volatile i32 0, ptr %p
+  %n.next = mul i32 %n, 3
+  switch i32 %n.next, label %exit [
+    i32 3, label %latch
+    i32 9, label %latch
+    i32 27, label %latch
+  ]
+latch:
+  br label %loop
+exit:
+  ret void
+}
+
+; It isn't known which case it is.
+define void @switch_unknown(ptr %p, i32 %start) {
+; CHECK-LABEL: 'switch_unknown'
+; CHECK-NEXT:  Determining loop execution counts for: @switch_unknown
+; CHECK-NEXT:  Loop %loop: Unpredictable backedge-taken count.
+; CHECK-NEXT:  Loop %loop: Unpredictable constant max backedge-taken count.
+; CHECK-NEXT:  Loop %loop: Unpredictable symbolic max backedge-taken count.
+;
+entry:
+  br label %loop
+loop:
+  %n = phi i32 [ %start, %entry ], [ %n.next, %latch ]
+  store volatile i32 0, ptr %p
+  %n.next = lshr i32 %n, 1
+  switch i32 %n.next, label %latch [
+    i32 0, label %exit.0
+    i32 1, label %exit.1
+  ]
+latch:
+  br label %loop
+exit.0:
+  ret void
+exit.1:
+  store volatile i32 1, ptr %p
+  ret void
+}
+
+; Two cases with the same exit.
+define void @switch_same_exit(ptr %p) {
+; CHECK-LABEL: 'switch_same_exit'
+; CHECK-NEXT:  Determining loop execution counts for: @switch_same_exit
+; CHECK-NEXT:  Loop %loop: backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: constant max backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: symbolic max backedge-taken count is i32 3
+; CHECK-NEXT:  Loop %loop: Trip multiple is 4
+;
+entry:
+  br label %loop
+loop:
+  %n = phi i32 [ 0, %entry ], [ %n.next, %latch ]
+  store volatile i32 0, ptr %p
+  %n.next = add i32 %n, 2
+  switch i32 %n.next, label %latch [
+    i32 7, label %exit
+    i32 8, label %exit
+  ]
+latch:
+  br label %loop
+exit:
+  ret void
+}

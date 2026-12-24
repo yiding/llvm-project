@@ -9050,17 +9050,21 @@ ScalarEvolution::computeExitLimit(const Loop *L, BasicBlock *ExitingBlock,
   }
 
   if (SwitchInst *SI = dyn_cast<SwitchInst>(Term)) {
-    // For switch, make sure that there is a single exit from the loop.
-    BasicBlock *Exit = nullptr;
-    for (auto *SBB : successors(ExitingBlock))
-      if (!L->contains(SBB)) {
-        if (Exit) // Multiple exit successors.
-          return getCouldNotCompute();
-        Exit = SBB;
-      }
-    assert(Exit && "Exiting block must have at least one exit");
-    return computeExitLimitFromSingleExitSwitch(
-        L, SI, Exit, /*ControlsOnlyExit=*/IsOnlyExit);
+    // If only one case leaves the loop, compare with its value.
+    SmallVector<BasicBlock *, 4> Exits;
+    copy_if(successors(ExitingBlock), std::back_inserter(Exits),
+            [&](const BasicBlock *Succ) { return !L->contains(Succ); });
+    assert(!Exits.empty() && "Exiting block must have at least one exit");
+    if (Exits.size() == 1) {
+      ExitLimit EL = computeExitLimitFromSingleExitSwitch(
+          L, SI, Exits[0], /*ControlsOnlyExit=*/IsOnlyExit);
+      if (EL.hasAnyInfo())
+        return EL;
+    }
+    return computeExitCountExhaustively(
+        L, SI->getCondition(), [&](const ConstantInt &C) {
+          return !L->contains(SI->findCaseValue(&C)->getCaseSuccessor());
+        });
   }
 
   return getCouldNotCompute();
@@ -9179,7 +9183,8 @@ ScalarEvolution::ExitLimit ScalarEvolution::computeExitLimitFromCondImpl(
   }
 
   // If it's not an integer or pointer comparison then compute it the hard way.
-  return computeExitCountExhaustively(L, ExitCond, ExitIfTrue);
+  auto IsExit = [&](const ConstantInt &C) { return C.isOne() == ExitIfTrue; };
+  return computeExitCountExhaustively(L, ExitCond, IsExit);
 }
 
 std::optional<ScalarEvolution::ExitLimit>
@@ -9279,7 +9284,9 @@ ScalarEvolution::ExitLimit ScalarEvolution::computeExitLimitFromICmp(
     return EL;
 
   auto *ExhaustiveCount =
-      computeExitCountExhaustively(L, ExitCond, ExitIfTrue);
+      computeExitCountExhaustively(L, ExitCond, [&](const ConstantInt &C) {
+        return C.isOne() == ExitIfTrue;
+      });
 
   if (!isa<SCEVCouldNotCompute>(ExhaustiveCount))
     return ExhaustiveCount;
@@ -9939,9 +9946,9 @@ ScalarEvolution::getConstantEvolutionLoopExitValue(PHINode *PN,
   }
 }
 
-const SCEV *ScalarEvolution::computeExitCountExhaustively(const Loop *L,
-                                                          Value *Cond,
-                                                          bool ExitWhen) {
+const SCEV *ScalarEvolution::computeExitCountExhaustively(
+    const Loop *L, Value *Cond,
+    function_ref<bool(const ConstantInt &)> IsExit) {
   PHINode *PN = getConstantEvolvingPHI(Opts, Cond, L, &TLI);
   if (!PN) return getCouldNotCompute();
 
@@ -9964,8 +9971,8 @@ const SCEV *ScalarEvolution::computeExitCountExhaustively(const Loop *L,
     return getCouldNotCompute();
 
   // Okay, we find a PHI node that defines the trip count of this loop.  Execute
-  // the loop symbolically to determine when the condition gets a value of
-  // "ExitWhen".
+  // the loop symbolically to determine when the condition gets a value that
+  // leaves the loop.
   unsigned MaxIterations =
       Opts.scalar_evolution_max_iterations; // Limit analysis.
   const DataLayout &DL = getDataLayout();
@@ -9976,7 +9983,7 @@ const SCEV *ScalarEvolution::computeExitCountExhaustively(const Loop *L,
     // Couldn't symbolically evaluate.
     if (!CondVal) return getCouldNotCompute();
 
-    if (CondVal->getValue() == uint64_t(ExitWhen)) {
+    if (IsExit(*CondVal)) {
       ++NumBruteForceTripCountsComputed;
       return getConstant(Type::getInt32Ty(getContext()), IterationNum);
     }
