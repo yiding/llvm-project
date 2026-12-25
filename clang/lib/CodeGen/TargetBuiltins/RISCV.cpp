@@ -1089,6 +1089,7 @@ static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
   };
 
   Value *Word;
+  Intrinsic::ID ID = Intrinsic::riscv_tt_push;
   switch (BuiltinID) {
   default: {
     // An SFPU operation. LLVM selects the intrinsic, when the modifiers have
@@ -1119,6 +1120,10 @@ static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
     // The meaning of the flags and register masks is not documented. All known
     // uses pass zero.
     Word = Ops[1];
+    // Without a buffer (tt-metal's TTI_* macros), the word has to be a constant
+    // after optimization, as for the vendor GCC.
+    if (isa<llvm::ConstantPointerNull>(Ops[0]))
+      ID = Intrinsic::riscv_tt_push_const;
     break;
   case clang::RISCV::BI__builtin_rvtt_ttreplay: {
     Word = Builder.CreateOr(Builder.getInt32(0x04 << 24), Field(Ops[4], 5, 14));
@@ -1139,8 +1144,7 @@ static Value *emitRVTTBuiltin(CodeGenFunction &CGF, unsigned BuiltinID,
     Word = Builder.CreateOr(Word, Field(Ops[3], 4, 6));
     break;
   }
-  return Builder.CreateCall(CGF.CGM.getIntrinsic(Intrinsic::riscv_tt_push),
-                            Word);
+  return Builder.CreateCall(CGF.CGM.getIntrinsic(ID), Word);
 }
 
 Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,

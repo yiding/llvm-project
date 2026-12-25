@@ -27,7 +27,7 @@ extern volatile unsigned long buf[];
 
 // CHECK-LABEL: @insn(
 // CHECK-NEXT: entry:
-// CHECK-NEXT: tail call void @llvm.riscv.tt.push(i32 1157627905)
+// CHECK-NEXT: tail call void @llvm.riscv.tt.push.const(i32 1157627905)
 // CHECK-NEXT: tail call void @llvm.riscv.tt.push(i32 1157627906)
 // CHECK-NEXT: tail call void @llvm.riscv.tt.push(i32 %x)
 // CHECK-NEXT: ret void
@@ -41,6 +41,19 @@ void insn(unsigned x) {
   __builtin_rvtt_ttinsn(buf, 0x45000002, 3, 0xffff, 0xffff);
   __builtin_rvtt_ttinsn(buf, x, 0, 0, 0);
 }
+
+// Without a buffer, the word has to be a constant, but it may become one by
+// inlining.
+#ifdef __OPTIMIZE__
+static inline __attribute__((always_inline)) void skip(unsigned n) {
+  __builtin_rvtt_ttinsn(0, 0x38000000 | n << 14, 0, 0, 0);
+}
+// CHECK-LABEL: @insn_inlined(
+// CHECK-NEXT: entry:
+// CHECK-NEXT: tail call void @llvm.riscv.tt.push.const(i32 939556864)
+// CHECK-NEXT: ret void
+void insn_inlined(void) { skip(2); }
+#endif
 
 // The arguments are constant only after inlining.
 static inline __attribute__((always_inline)) void
