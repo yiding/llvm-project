@@ -4,6 +4,8 @@
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -riscv-sfpu-replay-slots=0 -S < %t/free.ll | FileCheck %t/free.ll --check-prefix=OFF
 ; RUN: opt -mtriple=riscv32 -passes=riscv-replay-slots -S < %t/free.ll | FileCheck %t/free.ll --check-prefix=OFF
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/used.ll | FileCheck %t/used.ll
+; RUN: sed -E 's/tt[.]push[(]i32 ([0-9u])/tt.push.const(i32 \1/' %t/used.ll \
+; RUN:   | opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S | FileCheck %t/used.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/runtime.ll | FileCheck %t/runtime.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/closed.ll | FileCheck %t/closed.ll
 ; RUN: opt -mtriple=riscv32 -mattr=+xtttensixbh -passes=riscv-replay-slots -S < %t/operands.ll | FileCheck %t/operands.ll

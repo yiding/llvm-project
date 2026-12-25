@@ -345,7 +345,7 @@ bool LaneFlags::recordsNoFlags(const Instruction &Replay, uint32_t Word) const {
       }
       if (!Pushed->getType()->isIntegerTy(32))
         return false;
-    } else if (getIntrinsicID(&I) == Intrinsic::riscv_tt_push) {
+    } else if (isPush(getIntrinsicID(&I))) {
       Pushed = I.getOperand(0);
     } else if (const auto *CB = dyn_cast<CallBase>(&I);
                CB && (!isa<IntrinsicInst>(CB) || !CB->onlyReadsMemory() ||
@@ -471,6 +471,7 @@ void LaneFlags::getEffects(const Instruction &I, SmallVectorImpl<EffectOf> &Out,
   const Intrinsic::ID ID = II->getIntrinsicID();
   switch (ID) {
   case Intrinsic::riscv_tt_push:
+  case Intrinsic::riscv_tt_push_const:
     return AddValue(II->getArgOperand(0));
   case Intrinsic::riscv_tt_sfp_assign_lv:
   case Intrinsic::riscv_tt_sfp_store:

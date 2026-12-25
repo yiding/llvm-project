@@ -15213,9 +15213,43 @@ lowerFixedVectorSegStoreIntrinsics(unsigned IntNo, SDValue Op,
       FixedIntrinsic->getMemoryVT(), FixedIntrinsic->getMemOperand());
 }
 
+/// Report that the word of llvm.riscv.tt.push.const can't be a .ttinsn.
+static void diagnoseTensixPushConst(SDValue Word, const SDLoc &DL,
+                                    SelectionDAG &DAG) {
+  const Function &F = DAG.getMachineFunction().getFunction();
+  std::string Msg;
+  if (auto *C = dyn_cast<ConstantSDNode>(Word))
+    Msg = "the word 0x" + utohexstr(C->getZExtValue(), /*LowerCase=*/true) +
+          " is not a Tensix instruction, as its top two bits are both set";
+  else if (Word.isUndef())
+    Msg = "this instruction word is undefined, for example because of a shift "
+          "by too many bits";
+  else if (DAG.getOptLevel() == CodeGenOptLevel::None || F.hasOptNone())
+    Msg = "this instruction word has to be a constant, but is computed at run "
+          "time because the code is compiled without optimization: use at "
+          "least -O1, or write it as a constant";
+  else
+    Msg = "this instruction word has to be a constant, but is still computed "
+          "at run time after optimization: inline the functions that its parts "
+          "come through, write out loops that aren't unrolled, or use the push "
+          "that allows words from run time";
+  const DebugLoc &Loc = DL.getDebugLoc();
+  Msg += RISCVSFPU::getInlinedAt(Loc);
+  // A line in the source can push many words, for example if it calls a
+  // function of a library.
+  std::string Place;
+  if (Loc)
+    Place = (Loc->getFilename() + ":" + Twine(Loc->getLine()) + ":" +
+             Twine(Loc->getColumn()) + ":")
+                .str();
+  auto *RVFI = DAG.getMachineFunction().getInfo<RISCVMachineFunctionInfo>();
+  if (!Loc || RVFI->addPushError(Place + Msg))
+    DAG.getContext()->diagnose(DiagnosticInfoUnsupported(F, Msg, Loc));
+}
+
 // Push an instruction word to the Tensix coprocessor.
 static SDValue lowerTensixPush(SDValue Op, SelectionDAG &DAG,
-                               const RISCVSubtarget &Subtarget) {
+                               const RISCVSubtarget &Subtarget, bool IsConst) {
   if (!Subtarget.hasVendorXTTTensix() || Subtarget.is64Bit())
     return SDValue();
 
@@ -15234,6 +15268,10 @@ static SDValue lowerTensixPush(SDValue Op, SelectionDAG &DAG,
           0);
   }
 
+  // After an error, go on to find the others.
+  if (IsConst)
+    diagnoseTensixPushConst(Word, DL, DAG);
+
   // Anything else is stored to the instruction buffer, which means the same.
   // SFPU instructions with an immediate that is only known at run time are
   // stored there too, see RISCVAsmPrinter::emitSFPURunTimeImm.
@@ -15249,7 +15287,9 @@ SDValue RISCVTargetLowering::LowerINTRINSIC_VOID(SDValue Op,
   default:
     break;
   case Intrinsic::riscv_tt_push:
-    return lowerTensixPush(Op, DAG, Subtarget);
+  case Intrinsic::riscv_tt_push_const:
+    return lowerTensixPush(Op, DAG, Subtarget,
+                           IntNo == Intrinsic::riscv_tt_push_const);
   case Intrinsic::riscv_seg2_store_mask:
   case Intrinsic::riscv_seg3_store_mask:
   case Intrinsic::riscv_seg4_store_mask:

@@ -1,4 +1,6 @@
 ; RUN: llc -mtriple=riscv32 -mattr=+xtttensixbh -verify-machineinstrs < %s | FileCheck %s
+; RUN: sed -E 's/tt[.]push[(]i32 ([0-9u])/tt.push.const(i32 \1/' %s \
+; RUN:   | llc -mtriple=riscv32 -mattr=+xtttensixbh -verify-machineinstrs | FileCheck %s
 ; RUN: not llc -O0 -mtriple=riscv32 -mattr=+xtttensixbh -filetype=null < %s 2>&1 | FileCheck %s --check-prefix=O0
 ; RUN: llc -mtriple=riscv32 -mattr=+xtttensixbh -stop-after=riscv-sfpu-recordings < %s | FileCheck %s --check-prefix=IR
 ; RUN: llc -enable-new-pm -mtriple=riscv32 -mattr=+xtttensixbh -stop-after=riscv-sfpu-recordings < %s | FileCheck %s --check-prefix=IR

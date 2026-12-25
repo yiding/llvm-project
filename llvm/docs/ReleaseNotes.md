@@ -488,7 +488,8 @@ Makes programs 10x faster by doing Special New Thing.
   Tenstorrent Blackhole, and the `XTTZbkb` and `XTTTensixBH` vendor extensions
   they implement.
 * Added the `llvm.riscv.tt.push` intrinsic, which pushes an instruction to the
-  Tensix coprocessor of Tenstorrent Blackhole.
+  Tensix coprocessor of Tenstorrent Blackhole. With `llvm.riscv.tt.push.const` it
+  is an error if the instruction isn't a constant after optimization.
 * External functions with names such as `__llvm_riscv_tt_grevi` are turned into
   calls of the intrinsic with that name. This is for languages whose compiler has
   its own LLVM, which does not know the intrinsic. See "Calling Intrinsics as

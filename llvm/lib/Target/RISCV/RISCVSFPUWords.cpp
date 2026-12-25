@@ -29,6 +29,10 @@
 using namespace llvm;
 using namespace llvm::RISCVSFPU;
 
+bool RISCVSFPU::isPush(Intrinsic::ID ID) {
+  return ID == Intrinsic::riscv_tt_push || ID == Intrinsic::riscv_tt_push_const;
+}
+
 bool RISCVSFPU::isRuntimeFunction(StringRef Name) {
   if (is_contained({"memcpy", "memmove", "memset", "memcmp", "bcmp"}, Name))
     return true;
@@ -139,7 +143,7 @@ PushedWord RISCVSFPU::getPushedWord(const Instruction &I,
     return {Callee && isRuntimeFunction(Callee->getName()) ? Kind::Nothing
                                                            : Kind::Call};
   }
-  if (II->getIntrinsicID() == Intrinsic::riscv_tt_push)
+  if (isPush(II->getIntrinsicID()))
     return GetWord(Kind::Word, II->getArgOperand(0));
   if (Intrinsic::getBaseName(II->getIntrinsicID())
           .starts_with("llvm.riscv.tt."))

@@ -113,11 +113,19 @@ def int_riscv_tt_grevi
 // queue is full, which is forever if the coprocessor is stuck. nomerge keeps
 // "if (c) push(1); else push(2);" from becoming a push of a word which is no
 // longer a constant.
-let TargetPrefix = "riscv" in
-def int_riscv_tt_push
+class RISCVTensixPush
     : Intrinsic<[], [llvm_i32_ty],
                 [IntrInaccessibleMemOnly, IntrHasSideEffects, IntrNoCallback,
                  IntrNoFree, IntrNoMerge]>;
+
+let TargetPrefix = "riscv" in {
+  def int_riscv_tt_push : RISCVTensixPush;
+
+  // The same, but it is an error if the word isn't a constant which .ttinsn can
+  // encode. This isn't an ImmArg, because the word may only become a constant by
+  // inlining and other optimizations. Instruction selection checks it.
+  def int_riscv_tt_push_const : RISCVTensixPush;
+} // TargetPrefix = "riscv"
 
 //===----------------------------------------------------------------------===//
 // May-Be-Operations

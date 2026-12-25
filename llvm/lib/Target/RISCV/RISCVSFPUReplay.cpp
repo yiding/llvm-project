@@ -462,7 +462,7 @@ void ReplaySlots::visitCall(const CallBase &CB, FunctionInfo &Info,
   if (isa<IntrinsicInst>(CB) ||
       (CB.getCalledFunction() &&
        isRuntimeFunction(CB.getCalledFunction()->getName()))) {
-    if (CB.getIntrinsicID() == Intrinsic::riscv_tt_push)
+    if (isPush(CB.getIntrinsicID()))
       return visitWord(CB, getKnownWord(CB.getArgOperand(0), M.getDataLayout()),
                        Info, NumOpen);
     if (CB.getIntrinsicID() != Intrinsic::not_intrinsic &&

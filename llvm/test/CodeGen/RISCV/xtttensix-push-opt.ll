@@ -1,5 +1,8 @@
 ; RUN: opt -S -O2 -mtriple=riscv32 -mcpu=tt-bh-tensix < %s | FileCheck %s
 ; RUN: opt -S -O3 -mtriple=riscv32 -mcpu=tt-bh-tensix < %s | FileCheck %s
+; The form that has to be a constant is optimized in the same way.
+; RUN: sed 's/llvm.riscv.tt.push/llvm.riscv.tt.push.const/' %s > %t.ll
+; RUN: opt -S -O2 -mtriple=riscv32 -mcpu=tt-bh-tensix < %t.ll | FileCheck %t.ll
 
 ; What the optimizer may and may not do with pushed Tensix instructions.
 

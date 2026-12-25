@@ -713,11 +713,13 @@ The current vendor extensions supported are:
 
 ## Tensix Coprocessor Instructions
 
-The `XTTTensixBH` extension provides one intrinsic, which pushes a 32-bit
-instruction word to the calling core's own thread of the Tensix coprocessor:
+The `XTTTensixBH` extension provides an intrinsic which pushes a 32-bit
+instruction word to the calling core's own thread of the Tensix coprocessor. It
+has two forms:
 
 ```llvm
 declare void @llvm.riscv.tt.push(i32 %word)
+declare void @llvm.riscv.tt.push.const(i32 %word)
 ```
 
 A word which is a constant after optimization is pushed by a `.ttinsn`
@@ -725,6 +727,14 @@ instruction. Any other word, and also a constant which `.ttinsn` cannot encode
 because its top two bits are both set, is stored to the address of the core's
 instruction buffer, which the backend knows. To push to the thread of another
 core, where the hardware allows that, use a volatile store.
+
+`llvm.riscv.tt.push.const` is for words which have to be pushed by `.ttinsn`,
+because making them at run time would take too long. It is an error if the word is
+not a constant in instruction selection. The word may become one through inlining
+and other optimizations, so it doesn't have to be a constant in the IR, and
+without optimization usually only those which are already one there are accepted.
+A constant whose top two bits are both set is an error too, as no Tensix
+instruction has such a word. All else below is the same for both forms.
 
 A push behaves like a volatile store to memory which the program cannot
 otherwise access:

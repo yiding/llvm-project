@@ -20,6 +20,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/ValueTypes.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/KnownBits.h"
 
 namespace llvm {
@@ -252,6 +253,10 @@ KnownBits getKnownWord(const Value *V, const DataLayout &DL);
 /// The same for a call of inline assembly.
 bool parseInlineAsm(const CallBase &CB, uint32_t InstrBufAddress,
                     SmallVectorImpl<uint32_t> &Words);
+
+/// Whether this intrinsic pushes its argument, an instruction word: tt.push and
+/// tt.push.const.
+bool isPush(Intrinsic::ID ID);
 
 /// Whether the compiler can make calls to the function Name by itself, for
 /// example memcpy. These don't use the coprocessor.

@@ -7,6 +7,8 @@
 ; RUN:   | FileCheck %s
 ; RUN: llc -mtriple=riscv32 -mattr=+xtttensixbh -filetype=null < %s 2>&1 \
 ; RUN:   | FileCheck %s --check-prefix=WARN --implicit-check-not=warning:
+; RUN: sed -E 's/tt[.]push[(]i32 ([0-9u])/tt.push.const(i32 \1/' %s \
+; RUN:   | llc -mtriple=riscv32 -mattr=+xtttensixbh 2>/dev/null | FileCheck %s
 
 ; Hazards with words that the user chose. In this file, u0x84023410 is
 ; sfpmad L1, L2, L3, L4, 0 and u0x79000314 is sfpiadd L1, L3, 0, 4, which needs an

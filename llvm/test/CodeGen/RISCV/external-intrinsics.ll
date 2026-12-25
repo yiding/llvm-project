@@ -15,6 +15,7 @@ target triple = "riscv32-unknown-unknown-elf"
 declare i32 @__llvm_riscv_tt_grevi(i32, i32)
 declare i32 @__llvm.riscv.tt.grevi(i32, i32)
 declare void @__llvm_riscv_tt_push(i32)
+declare void @__llvm_riscv_tt_push_const(i32)
 declare void @__llvm_riscv_unused(ptr)
 
 ; CHECK-NOT: @__llvm
@@ -43,11 +44,14 @@ define i32 @dots(i32 %x) #0 {
 
 ; CHECK-LABEL: define void @no_result(
 ; CHECK-NEXT:    call void @llvm.riscv.tt.push(i32 1)
+; CHECK-NEXT:    call void @llvm.riscv.tt.push.const(i32 2)
 ;
 ; ASM-LABEL: no_result:
 ; ASM: .ttinsn 1
+; ASM: .ttinsn 2
 define void @no_result() #0 {
   call void @__llvm_riscv_tt_push(i32 1)
+  call void @__llvm_riscv_tt_push_const(i32 2)
   ret void
 }
 

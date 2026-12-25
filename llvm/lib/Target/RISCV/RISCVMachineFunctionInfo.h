@@ -15,6 +15,7 @@
 
 #include "RISCVSubtarget.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/CodeGen/MIRYamlMapping.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -99,6 +100,9 @@ private:
   /// Whether an error for unsupported use of SFPU values was reported.
   bool HasSFPUError = false;
 
+  /// The errors about instruction words which aren't constants, by their text.
+  StringSet<> PushErrors;
+
   int64_t StackProbeSize = 0;
 
   /// Does it probe the stack for a dynamic allocation?
@@ -117,6 +121,9 @@ public:
 
   bool hasSFPUError() const { return HasSFPUError; }
   void setHasSFPUError() { HasSFPUError = true; }
+
+  /// Remember this error. Return whether it is new.
+  bool addPushError(StringRef Error) { return PushErrors.insert(Error).second; }
 
   int getVarArgsFrameIndex() const { return VarArgsFrameIndex; }
   void setVarArgsFrameIndex(int Index) { VarArgsFrameIndex = Index; }
