@@ -10913,6 +10913,14 @@ static SDValue getLargeExternalSymbol(ExternalSymbolSDNode *N, const SDLoc &DL,
       MachinePointerInfo::getConstantPool(DAG.getMachineFunction()));
 }
 
+// Whether the two halves of the address have to stay together. Constant pools
+// and jump tables are data.
+static bool isTextAddress(const SDNode *N, const RISCVSubtarget &Subtarget) {
+  if (const auto *GA = dyn_cast<GlobalAddressSDNode>(N))
+    return Subtarget.needsTextAddressPair(GA->getGlobal());
+  return Subtarget.hasTextAddressPairs() && isa<BlockAddressSDNode>(N);
+}
+
 template <class NodeTy>
 SDValue RISCVTargetLowering::getAddr(NodeTy *N, SelectionDAG &DAG,
                                      bool IsLocal, bool IsExternWeak) const {
@@ -10962,6 +10970,10 @@ SDValue RISCVTargetLowering::getAddr(NodeTy *N, SelectionDAG &DAG,
     // This generates the pattern (addi (lui %hi(sym)) %lo(sym)).
     SDValue AddrHi = getTargetNode(N, DL, Ty, DAG, RISCVII::MO_HI);
     SDValue AddrLo = getTargetNode(N, DL, Ty, DAG, RISCVII::MO_LO);
+    if (isTextAddress(N, Subtarget))
+      return SDValue(
+          DAG.getMachineNode(RISCV::PseudoMovTextAddr, DL, Ty, AddrHi, AddrLo),
+          0);
     SDValue MNHi = DAG.getNode(RISCVISD::HI, DL, Ty, AddrHi);
     return DAG.getNode(RISCVISD::ADD_LO, DL, Ty, MNHi, AddrLo);
   }

@@ -1,0 +1,83 @@
+# RUN: llc -mtriple=riscv32 -mcpu=tt-bh -run-pass=branch-folder -tail-merge-size=1 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=MERGE
+# RUN: llc -mtriple=riscv32 -mcpu=tt-bh -run-pass=block-placement -tail-dup-placement-threshold=8 -tail-dup-placement-aggressive-threshold=8 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=DUPLICATE
+# RUN: llc -mtriple=riscv32 -mcpu=tt-bh -start-before=block-placement -tail-dup-placement-threshold=8 -tail-dup-placement-aggressive-threshold=8 -verify-machineinstrs -o - %s | FileCheck %s --check-prefix=ASM
+
+# The address of a function is one instruction until the end, so no pass can merge
+# or copy only one half of it.
+
+--- |
+  @v = global i32 0
+  define void @merge(i32 %a, i32 %b) nounwind { ret void }
+  define void @duplicate(i32 %a, i32 %b) nounwind { ret void }
+...
+---
+name: merge
+tracksRegLiveness: true
+body: |
+  ; MERGE-LABEL: name: merge
+  ; MERGE:       PseudoMovTextAddr
+  ; MERGE-NOT:   PseudoMovTextAddr
+  ; MERGE:       name: duplicate
+  ; ASM-LABEL:   merge:
+  ; ASM:         lui [[R:a[0-9]+]], %hi(merge)
+  ; ASM-NEXT:    addi [[R]], [[R]], %lo(merge)
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $x10, $x11
+    BEQ $x10, $x0, %bb.2
+
+  bb.1:
+    successors: %bb.3
+    liveins: $x10, $x11
+    $x13 = ADDI $x10, 5
+    $x12 = PseudoMovTextAddr target-flags(riscv-hi) @merge, target-flags(riscv-lo) @merge
+    $x13 = ADD $x13, $x12
+    PseudoBR %bb.3
+
+  bb.2:
+    successors: %bb.3
+    liveins: $x10, $x11
+    $x13 = ADDI $x11, 6
+    $x12 = PseudoMovTextAddr target-flags(riscv-hi) @merge, target-flags(riscv-lo) @merge
+    $x13 = ADD $x13, $x12
+
+  bb.3:
+    liveins: $x13
+    $x10 = ADDI $x13, 0
+    PseudoRET implicit $x10
+...
+---
+name: duplicate
+tracksRegLiveness: true
+body: |
+  ; DUPLICATE-LABEL: name: duplicate
+  ; DUPLICATE:         $x12 = PseudoMovTextAddr target-flags(riscv-hi) @duplicate, target-flags(riscv-lo) @duplicate
+  ; DUPLICATE:         $x12 = PseudoMovTextAddr target-flags(riscv-hi) @duplicate, target-flags(riscv-lo) @duplicate
+  ; ASM-LABEL:   duplicate:
+  ; ASM:         lui [[R:a[0-9]+]], %hi(duplicate)
+  ; ASM-NEXT:    addi [[R]], [[R]], %lo(duplicate)
+  ; ASM:         lui [[R:a[0-9]+]], %hi(duplicate)
+  ; ASM-NEXT:    addi [[R]], [[R]], %lo(duplicate)
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $x10, $x11
+    BEQ $x10, $x0, %bb.2
+
+  bb.1:
+    successors: %bb.3
+    liveins: $x10, $x11
+    $x13 = ADDI $x10, 5
+    PseudoBR %bb.3
+
+  bb.2:
+    successors: %bb.3
+    liveins: $x10, $x11
+    $x13 = MUL $x11, $x10
+    PseudoBR %bb.3
+
+  bb.3:
+    liveins: $x13
+    $x12 = PseudoMovTextAddr target-flags(riscv-hi) @duplicate, target-flags(riscv-lo) @duplicate
+    $x13 = ADD $x13, $x12
+    PseudoBRIND $x13, 0
+...

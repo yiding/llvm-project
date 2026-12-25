@@ -2355,6 +2355,17 @@ bool RISCVInstructionSelector::selectAddr(MachineInstr &MI, bool IsLocal,
     // Must lie within a single 2 GiB address range and must lie between
     // absolute addresses -2 GiB and +2 GiB. This generates the pattern (addi
     // (lui %hi(sym)) %lo(sym)).
+    if (DispMO.isGlobal() &&
+        Subtarget->needsTextAddressPair(DispMO.getGlobal())) {
+      MachineInstr *Result = BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
+                                     TII.get(RISCV::PseudoMovTextAddr), DefReg)
+                                 .addDisp(DispMO, 0, RISCVII::MO_HI)
+                                 .addDisp(DispMO, 0, RISCVII::MO_LO);
+      constrainSelectedInstRegOperands(*Result, TII, TRI, RBI);
+      MI.eraseFromParent();
+      return true;
+    }
+
     Register AddrHiDest = MRI->createVirtualRegister(&RISCV::GPRRegClass);
     MachineInstr *AddrHi = BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
                                    TII.get(RISCV::LUI), AddrHiDest)

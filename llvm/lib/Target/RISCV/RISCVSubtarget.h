@@ -452,6 +452,16 @@ public:
 
   unsigned getMinimumJumpTableEntries() const;
 
+  /// Whether C is an address in the text segment, as far as the compiler knows
+  /// where the linker puts things.
+  static bool isInTextSegment(const Constant *C);
+
+  /// Whether the two halves of this address have to stay together, see
+  /// FeatureTextAddressPairs.
+  bool needsTextAddressPair(const Constant *C) const {
+    return hasTextAddressPairs() && isInTextSegment(C);
+  }
+
   unsigned getTailDupAggressiveThreshold() const {
     return TuneInfo->TailDupAggressiveThreshold;
   }

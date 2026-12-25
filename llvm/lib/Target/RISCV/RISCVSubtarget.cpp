@@ -21,6 +21,8 @@
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineTraceMetrics.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/MC/MCSchedule.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Option/LibraryOptions.h"
@@ -259,6 +261,31 @@ void RISCVSubtarget::mirFileLoaded(MachineFunction &MF) const {
   /// Enable use of alias analysis during code generation (during MI
   /// scheduling, DAGCombine, etc.).
 bool RISCVSubtarget::useAA() const { return CLOpts.use_aa; }
+
+bool RISCVSubtarget::isInTextSegment(const Constant *C) {
+  C = cast<Constant>(C->stripInBoundsConstantOffsets());
+  if (isa<BlockAddress>(C))
+    return true;
+  const auto *GV = dyn_cast<GlobalValue>(C);
+  if (!GV)
+    return any_of(C->operands(), [](const Use &U) {
+      const auto *Op = dyn_cast<Constant>(U);
+      return Op && isInTextSegment(Op);
+    });
+  if (isa<FunctionType>(GV->getValueType()))
+    return true;
+  const auto *Var = dyn_cast_or_null<GlobalVariable>(GV->getAliaseeObject());
+  if (!Var)
+    return false;
+  // Where tt-metal's linker scripts put it. The second is the end of the text
+  // segment, where the initial values of a kernel's variables are. Its address
+  // is taken when a kernel starts. Other names that only the linker script
+  // defines can't be told from variables of the firmware.
+  if (Var->hasSection())
+    return Var->getSection().starts_with(".text") ||
+           Var->getSection() == ".start";
+  return Var->isDeclaration() && Var->getName() == "__kernel_data_lma";
+}
 
 unsigned RISCVSubtarget::getMinimumJumpTableEntries() const {
   return CLOpts.min_jump_table_entries.value_or(

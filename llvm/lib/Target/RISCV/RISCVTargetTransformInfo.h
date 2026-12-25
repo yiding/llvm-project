@@ -108,6 +108,12 @@ public:
   getIntImmCostIntrin(Intrinsic::ID IID, unsigned Idx, const APInt &Imm,
                       Type *Ty, TTI::TargetCostKind CostKind) const override;
 
+  /// A pointer to code in a constant table can't be fixed up when the code is
+  /// moved, so a switch between functions must not become a lookup table.
+  bool shouldBuildLookupTablesForConstant(Constant *C) const override {
+    return !ST->needsTextAddressPair(C);
+  }
+
   /// \name EVL Support for predicated vectorization.
   /// Whether the target supports the %evl parameter of VP intrinsic efficiently
   /// in hardware. (see LLVM Language Reference - "Vector Predication

@@ -235,6 +235,7 @@
 ; CHECK-NEXT:   svrsw60t59b                      - 'Svrsw60t59b' (PTE Reserved-for-Software Bits 60-59).
 ; CHECK-NEXT:   svvptc                           - 'Svvptc' (Obviating Memory-Management Instructions after Marking PTEs Valid).
 ; CHECK-NEXT:   tagged-globals                   - Use an instruction sequence for taking the address of a global that allows a memory tag in the upper address bits.
+; CHECK-NEXT:   text-address-pairs               - Keep the lui and addi of an address in the text segment next to each other, for loaders that move code.
 ; CHECK-NEXT:   trap-with-ebreak                 - Lower traps to ebreak, for cores where illegal instructions do not trap.
 ; CHECK-NEXT:   tt-fix-ebreak                        - Put eight nops after ebreak, so that a debugger can resume Tenstorrent Wormhole and Blackhole cores.
 ; CHECK-NEXT:   unaligned-scalar-mem             - Has reasonably performant unaligned scalar loads and stores.

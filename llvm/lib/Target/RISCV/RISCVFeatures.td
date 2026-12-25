@@ -2198,6 +2198,15 @@ def FeatureFunctionRelativeJumpTables
                        "Use offsets from the start of the function in jump "
                        "tables, so that code can be moved without its data">;
 
+// tt-metal's loader makes a linked kernel position-independent: it turns lui and
+// addi with R_RISCV_HI20 and R_RISCV_LO12 into auipc and addi, for symbols in the
+// text segment. The relocations don't say which lui belongs to an addi, so it
+// takes the nearest one before it with the same symbol.
+def FeatureTextAddressPairs
+    : SubtargetFeature<"text-address-pairs", "HasTextAddressPairs", "true",
+                       "Keep the lui and addi of an address in the text segment "
+                       "next to each other, for loaders that move code">;
+
 // A debugger can only resume a paused baby core safely if the Load/Store Unit
 // holds no loads, or one that is about to leave it. See "Resuming execution" in
 // https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md

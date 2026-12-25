@@ -802,7 +802,8 @@ defvar TTBabyCommonFeatures = [FeatureStdExtI,
                                FeatureNoAtomicLibcalls,
                                FeatureNoAMOOnLocalData,
                                FeatureTrapWithEBreak,
-                               FeatureFunctionRelativeJumpTables];
+                               FeatureFunctionRelativeJumpTables,
+                               FeatureTextAddressPairs];
 
 // Kernels have to share a small memory with each other and the data they work
 // on. Vectors stay a decision of the program: vector instructions wait for the

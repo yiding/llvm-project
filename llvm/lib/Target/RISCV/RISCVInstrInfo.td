@@ -1672,6 +1672,16 @@ let Size = 8, isReMaterializable = 1 in
 def PseudoMovAddr : Pseudo<(outs GPR:$dst), (ins uimm20_lui:$hi, simm12_lo:$lo), []>,
                     Sched<[WriteIALU]>;
 
+// The same for an address in the text segment with FeatureTextAddressPairs. No
+// pass folds its low part into a load or store, and it is only expanded after the
+// last pass that copies, merges or moves instructions, so each LUI is directly
+// followed by its own ADDI.
+let hasSideEffects = 0, mayLoad = 0, mayStore = 0, Size = 8,
+    isReMaterializable = 1 in
+def PseudoMovTextAddr
+    : Pseudo<(outs GPR:$dst), (ins uimm20_lui:$hi, simm12_lo:$lo), []>,
+      Sched<[WriteIALU]>;
+
 def riscv_hi_oneuse : unop_oneuse<riscv_hi>;
 def addr_hi_lo : PatFrag<(ops node:$hi, node:$lo),
                          (riscv_add_lo (riscv_hi_oneuse node:$hi), node:$lo)>;

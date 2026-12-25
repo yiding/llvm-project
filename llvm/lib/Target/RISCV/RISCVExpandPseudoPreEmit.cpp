@@ -59,6 +59,9 @@ class RISCVExpandPseudoPreEmitImpl final : public RISCVExpandPseudoImplBase {
 
   bool expandPseudoClearFPR64(MachineBasicBlock &MBB,
                               MachineBasicBlock::iterator MBBI) const;
+
+  bool expandMovTextAddr(MachineBasicBlock &MBB,
+                         MachineBasicBlock::iterator MBBI) const;
 };
 
 class RISCVExpandPseudoPreEmitLegacy : public MachineFunctionPass {
@@ -167,9 +170,30 @@ bool RISCVExpandPseudoPreEmitImpl::expandMI(
     return expandPseudoReadVLENBViaVSETVLIX0(MBB, MBBI);
   case RISCV::PseudoClearFPR64:
     return expandPseudoClearFPR64(MBB, MBBI);
+  case RISCV::PseudoMovTextAddr:
+    return expandMovTextAddr(MBB, MBBI);
   }
 
   return false;
+}
+
+// Nothing after this pass may copy, merge or move these two instructions.
+bool RISCVExpandPseudoPreEmitImpl::expandMovTextAddr(
+    MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI) const {
+  const DebugLoc &DL = MBBI->getDebugLoc();
+  Register DstReg = MBBI->getOperand(0).getReg();
+  bool DstIsDead = MBBI->getOperand(0).isDead();
+  auto Renamable = getRenamableRegState(MBBI->getOperand(0).isRenamable());
+
+  BuildMI(MBB, MBBI, DL, TII->get(RISCV::LUI))
+      .addDef(DstReg, Renamable)
+      .add(MBBI->getOperand(1));
+  BuildMI(MBB, MBBI, DL, TII->get(RISCV::ADDI))
+      .addDef(DstReg, getDeadRegState(DstIsDead) | Renamable)
+      .addReg(DstReg, RegState::Kill | Renamable)
+      .add(MBBI->getOperand(2));
+  MBBI->eraseFromParent();
+  return true;
 }
 
 bool RISCVExpandPseudoPreEmitImpl::expandCCOp(
