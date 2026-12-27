@@ -504,6 +504,10 @@ Makes programs 10x faster by doing Special New Thing.
   `no-atomic-libcalls` feature controls this.
 * Added the `tt-fix-ebreak` feature, on by default for `tt-bh` and
   `tt-bh-tensix`, which puts nops after `ebreak`, so that a debugger can resume.
+* The optimizer knows for the `tt-bh` processors that accesses to hardware
+  registers don't touch global variables, so that these aren't loaded again after
+  each of them. See "Registers and Variables of Tenstorrent Blackhole" in the
+  RISC-V target guide for what this requires of a program.
 * Atomic operations on global variables and stack objects use plain loads and
   stores for `tt-bh` and `tt-bh-tensix`, where AMO instructions on this memory
   hang the core. The new `no-amo-on-local-data` feature controls this.

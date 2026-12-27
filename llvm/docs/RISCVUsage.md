@@ -839,6 +839,32 @@ and the other operations above. They then don't act as a fence for other memory.
 Use `-no-amo-on-local-data` if a linker script puts ordinary global variables in
 memory that is shared with other cores.
 
+## Registers and Variables of Tenstorrent Blackhole
+
+Programs for the `tt-bh` CPUs often access hardware registers in a loop. The
+optimizer knows for these CPUs that such an access doesn't read or change global
+variables. So it can keep a variable in a CPU register, and move ordinary loads
+and stores of variables over the access. Volatile accesses, including those of
+volatile variables, keep their number, size and order.
+
+- A register is an address in `0xFFB20000` to `0xFFB8FFFF` or `0xFFE00000` to
+  `0xFFEFFFFF` that is made of constants. With an index that is only known at
+  run time, the address must not wrap (`getelementptr nuw`).
+- A variable is a global variable which is defined, or declared with a known size
+  above zero, has no section, and isn't thread-local or weak. A name for
+  an address needs a type without a size, such as `extern uint32_t buffer[]`, or a
+  section.
+- Nothing is assumed about other memory, in particular L1. Use volatile accesses
+  or a fence if hardware accesses the same memory as the program.
+
+This is right if the linker puts these variables into the core's local data RAM,
+as Tenstorrent's linker scripts do, and if no other core and no NoC transaction
+writes to them while the core runs. Otherwise use the function attribute
+`"no-tt-local-variables"="true"`, which is `-mno-tt-local-variables` in Clang.
+When functions with and without the attribute are inlined into each other, the
+result has it. To find out if a problem comes from this,
+`-debug-counter=riscv-tt-aa=0-N` only applies the rule N + 1 times.
+
 ## Floating Point on Tenstorrent Baby Cores
 
 The cores have most of the `F` and `Zfh` instructions, but these do [not follow

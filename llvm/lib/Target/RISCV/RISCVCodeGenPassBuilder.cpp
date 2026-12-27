@@ -11,6 +11,7 @@
 
 #include "RISCV.h"
 #include "RISCVAsmPrinter.h"
+#include "RISCVTTAliasAnalysis.h"
 #include "RISCVTargetMachine.h"
 #include "llvm/CodeGen/AtomicExpand.h"
 #include "llvm/CodeGen/BranchRelaxation.h"
@@ -355,9 +356,25 @@ void RISCVCodeGenPassBuilder::addAsmPrinterEnd(PassManagerWrapper &PMW) {
   addModulePass(RISCVAsmPrinterEndPass(), PMW, /*Force=*/true);
 }
 
+void RISCVTargetMachine::registerDefaultAliasAnalyses(AAManager &AAM) {
+  AAM.registerFunctionAnalysis<RISCVTTAA>();
+}
+
 void RISCVTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
 #define GET_PASS_REGISTRY "RISCVPassRegistry.def"
 #include "llvm/Passes/TargetPassRegistry.inc"
+
+  // Not in RISCVPassRegistry.def, as analyses for functions can't have the
+  // target machine there.
+  PB.registerAnalysisRegistrationCallback([this](FunctionAnalysisManager &AM) {
+    AM.registerPass([this] { return RISCVTTAA(this); });
+  });
+  PB.registerParseAACallback([](StringRef Name, AAManager &AM) {
+    if (Name != "riscv-tt-aa")
+      return false;
+    AM.registerFunctionAnalysis<RISCVTTAA>();
+    return true;
+  });
 
   PB.registerLateLoopOptimizationsEPCallback([=](LoopPassManager &LPM,
                                                  OptimizationLevel Level) {
