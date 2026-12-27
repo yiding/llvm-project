@@ -42,6 +42,16 @@
 // REPLAY-DEFAULT-NOT: replay
 // REPLAY-33: error: invalid value '33' in '-mtt-tensix-replay-buffer-size='
 
+// Variables can be outside of the local data RAM.
+// RUN: %clangxx --target=riscv32-unknown-elf -mcpu=tt-bh -### -Werror -c %s \
+// RUN:   -mno-tt-local-variables 2>&1 | FileCheck --check-prefix=VARIABLES-OFF %s
+// RUN: %clangxx --target=riscv32-unknown-elf -mcpu=tt-bh -### -Werror -c %s \
+// RUN:   -mno-tt-local-variables -mtt-local-variables 2>&1 \
+// RUN:   | FileCheck --check-prefix=VARIABLES-DEFAULT %s
+// VARIABLES-OFF: "-mno-tt-local-variables"
+// VARIABLES-DEFAULT: "-cc1"
+// VARIABLES-DEFAULT-NOT: tt-local-variables
+
 // RUN: not %clangxx --target=riscv32-unknown-elf -### -Werror -c %s --param=other=0 2>&1 \
 // RUN:   | FileCheck --check-prefix=PARAM %s
 // PARAM: argument unused during compilation: '--param=other=0'

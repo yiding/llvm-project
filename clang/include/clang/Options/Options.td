@@ -6017,6 +6017,12 @@ def mtt_tensix_replay_buffer_size_EQ : Joined<["-"], "mtt-tensix-replay-buffer-s
            "instructions, 1 to 32 from the first one. The default is 16 "
            "(RISC-V only)">,
   MarshallingInfoInt<CodeGenOpts<"TensixReplayBufferSize">, "16">;
+defm tt_local_variables : BoolMOption<"tt-local-variables",
+  CodeGenOpts<"TTLocalVariables">, DefaultTrue,
+  NegFlag<SetFalse, [], [ClangOption, CC1Option], "Don't assume">,
+  PosFlag<SetTrue, [], [ClangOption], "Assume">,
+  BothFlags<[], [ClangOption], " that on Tenstorrent Blackhole all variables of known size "
+          "without a section are in the core's local data RAM (RISC-V only)">>;
 
 def mrelax : Flag<["-"], "mrelax">, Group<m_Group>,
   HelpText<"Enable linker relaxation">;

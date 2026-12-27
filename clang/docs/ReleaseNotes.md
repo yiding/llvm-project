@@ -1896,6 +1896,10 @@ documentation](CIR/index.md) for more information regarding ClangIR's status and
   were ignored, choose whether and how much of the coprocessor's replay buffer
   is used for repeated SFPU instructions. Only half of it is used by default.
 
+- Added `-m[no-]tt-local-variables`. For Tenstorrent Blackhole, global variables
+  without a section are now expected in the core's local data RAM, where accesses
+  to hardware registers don't change them. The option turns this off.
+
 #### CUDA/HIP Language Changes
 
 - HIP compilations now search `include/hipccl` and `include/libhipcxx` in the selected

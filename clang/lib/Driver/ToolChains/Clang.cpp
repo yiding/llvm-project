@@ -2168,6 +2168,9 @@ void Clang::AddRISCVTargetArgs(const ArgList &Args,
   else if (ReplaySize)
     ReplaySize->render(Args, CmdArgs);
 
+  Args.addOptOutFlag(CmdArgs, options::OPT_mtt_local_variables,
+                     options::OPT_mno_tt_local_variables);
+
   auto TuneCPU = riscv::getRISCVTuneCPU(getToolChain().getDriver(), Args);
   if (!TuneCPU)
     return;

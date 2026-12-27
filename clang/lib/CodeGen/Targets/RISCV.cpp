@@ -1144,6 +1144,9 @@ public:
         Size != 16)
       Fn->addFnAttr("tt-tensix-replay-buffer-size", llvm::utostr(Size));
 
+    if (!CGM.getCodeGenOpts().TTLocalVariables)
+      Fn->addFnAttr("no-tt-local-variables", "true");
+
     const auto *Attr = FD->getAttr<RISCVInterruptAttr>();
     if (!Attr)
       return;
